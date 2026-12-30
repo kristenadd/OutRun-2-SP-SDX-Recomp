@@ -11,6 +11,8 @@
 #if defined(LINDBERGH_VULKAN)
 /* Declaration-only guest ABI; no platform OpenGL headers or driver. */
 #include "vulkan_abi.h"
+#elif defined(OR2_PORT)
+#include "pgl.h"          /* src/port: GL 4.1 core / GLES 3 underneath */
 #elif defined(__APPLE__)
 #include <OpenGL/gl.h>
 #include <OpenGL/glext.h>

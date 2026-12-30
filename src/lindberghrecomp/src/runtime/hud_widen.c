@@ -31,7 +31,7 @@
 #include "lindbergh_rt.h"
 #include "gl_posix.h"
 #include "stereo.h"
-#if defined(_WIN64) && !defined(LINDBERGH_OPENXR) && !defined(LINDBERGH_VULKAN)
+#if (defined(_WIN64) || defined(OR2_PORT)) && !defined(LINDBERGH_OPENXR) && !defined(LINDBERGH_VULKAN)
 #include <windows.h>
 #define HOTD4_DESKTOP_HUD 1
 #endif

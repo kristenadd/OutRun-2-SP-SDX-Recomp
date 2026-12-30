@@ -24,16 +24,28 @@ static GLuint coastProgram(int pass){
   "void main(){temporal();vec3 rgb=uintBitsToFloat(floatBitsToUint(outColor.rgb)&uvec3(0xffffe000u));"
   "resolved=vec4(rgb,texture(lightMap,uv).a);motionScene=resolved;}";
  int smaa=pass>=3&&pass<=5;
+#ifdef OR2_PORT
+ /* 11: every second pixel's distance; 13: every second one of those; 12: the occlusion pass, reading both */
+ const char *half="void main(){outColor=vec4(zAt((floor(gl_FragCoord.xy)*2.+.5)*px));}";
+ const char *quarter="void main(){outColor=vec4(texelFetch(depthMap,ivec2(gl_FragCoord.xy)*2,0).r);}";
+#endif
  const char *version=pass==10?"#version 420 compatibility\n":"#version 330 compatibility\n";
  if(pass==2&&split_id&&current.refresh&&GLEW_VERSION_4_2&&
     ((or2_w==3840&&or2_h==1080)||(or2_w==1920&&or2_h==2160)))
   version="#version 420 compatibility\n#define OR2_GATHER_DEPTH 1\n";
+#ifdef OR2_PORT
+ if(pass==12)version="#version 330 compatibility\n#define OR2_HALF_DEPTH 1\n";
+#endif
  const char *vs="out vec2 uv;void main(){gl_Position=gl_Vertex;uv=gl_Vertex.xy*.5+.5;}";
  const char *decl="#define SMAA_GLSL_3 1\n#define SMAA_PRESET_HIGH 1\n#define SMAA_RT_METRICS metrics\n"
   "uniform vec4 metrics;uniform sampler2D scene,aux,lightMap;in vec2 uv;out vec4 outColor;\n";
  GLuint p=glCreateProgram();GLint ok;char log[2048];
  for(int i=0;i<2;i++){
-  const char *src[]={version,i?(!smaa?coastGLSL:decl):vs,i&&smaa?coastSMAA:"","\n",i?(pass==10?dual:body[pass]):""};
+  const char *src[]={version,i?(!smaa?coastGLSL:decl):vs,i&&smaa?coastSMAA:"","\n",
+#ifdef OR2_PORT
+   i&&pass==11?half:i&&pass==13?quarter:i&&pass==12?body[0]:
+#endif
+   i?(pass==10?dual:body[pass]):""};
   GLuint sh=glCreateShader(i?GL_FRAGMENT_SHADER:GL_VERTEX_SHADER);
   glShaderSource(sh,5,src,NULL);glCompileShader(sh);glGetShaderiv(sh,GL_COMPILE_STATUS,&ok);
   if(!ok){glGetShaderInfoLog(sh,sizeof log,NULL,log);fprintf(stderr,"[coast] shader %d error %s\n",pass,log);glDeleteShader(sh);glDeleteProgram(p);return 0;}
@@ -109,7 +121,83 @@ static void coastPrepare(void){
  glPopClientAttrib();
  glBindTexture(GL_TEXTURE_2D,texture);glActiveTexture(unit);glUseProgram(prog);
 }
+#ifdef OR2_PORT
+/* With SMAA the composite goes to a texture of its own, and only the last pass
+   writes to the game's framebuffer. Until then the passes read its colour and
+   depth where they are: no 4K copies, which Apple's driver also submits one by
+   one. Private samplers give them the filtering the copies have. */
+extern int glq_active(void);
+static GLuint sceneTex[2],sceneSampler[2];
+static int sceneDirect(void){
+ static const GLenum at[2]={GL_COLOR_ATTACHMENT0,GL_DEPTH_ATTACHMENT};
+ GLint name[2];
+ if(glq_active()||getenv("OR2_AB"))return 0;
+ for(int i=0;i<2;i++){
+  GLint level=0,type=0,w=0,h=0;
+  glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER,at[i],GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,&type);
+  glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER,at[i],GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,&name[i]);
+  glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER,at[i],GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL,&level);
+  if(type!=GL_TEXTURE||level)return 0;
+  glGetTextureLevelParameteriv(name[i],0,GL_TEXTURE_WIDTH,&w);glGetTextureLevelParameteriv(name[i],0,GL_TEXTURE_HEIGHT,&h);
+  if(w!=coast.w||h!=coast.h)return 0;
+ }
+ if(!sceneSampler[0]){
+  glGenSamplers(2,sceneSampler);
+  for(int i=0;i<2;i++){
+   glSamplerParameteri(sceneSampler[i],GL_TEXTURE_MIN_FILTER,i?GL_NEAREST:GL_LINEAR);
+   glSamplerParameteri(sceneSampler[i],GL_TEXTURE_MAG_FILTER,i?GL_NEAREST:GL_LINEAR);
+   glSamplerParameteri(sceneSampler[i],GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+   glSamplerParameteri(sceneSampler[i],GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+  }
+ }
+ for(int i=0;i<4;i++)glBindSampler(i,sceneSampler[i==1]);
+ sceneTex[0]=name[0];sceneTex[1]=name[1];
+ return 1;
+}
+/* The occlusion pass reads some seventy depths a pixel, scattered widely: from
+   a half-size image of its own that takes half the time. */
+static GLuint halfProgram[3],halfTex[2],halfFb[2];static int halfW,halfH,halfOn;
+static void halfDepth(void){
+ halfOn=0;
+ if(!sceneTex[0]||halfW<0)return;
+ if(!halfTex[0]){
+  for(int i=0;i<3;i++)if(!(halfProgram[i]=coastProgram(11+i))){halfW=-1;return;}
+  glGenTextures(2,halfTex);glGenFramebuffers(2,halfFb);
+ }
+ glActiveTexture(GL_TEXTURE0);
+ if(halfW!=coast.w||halfH!=coast.h)for(int i=0;i<2;i++){
+  glBindTexture(GL_TEXTURE_2D,halfTex[i]);
+  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+  glTexImage2D(GL_TEXTURE_2D,0,GL_R32F,coast.w/2>>i,coast.h/2>>i,0,GL_RED,GL_FLOAT,NULL);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER,halfFb[i]);
+  glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,halfTex[i],0);
+  if(glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE){halfW=-1;return;}
+ }
+ halfW=coast.w;halfH=coast.h;
+ for(int i=0;i<2;i++){
+  GLuint p=halfProgram[2*i];
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER,halfFb[i]);
+  glViewport(0,0,halfW/2>>i,halfH/2>>i);glClearColor(0,0,0,0);glClear(GL_COLOR_BUFFER_BIT);
+  glUseProgram(p);glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,i?halfTex[0]:sceneTex[1]);
+  glUniform1f(glGetUniformLocation(p,"nearZ"),sceneNear());
+  glUniform4f(glGetUniformLocation(p,"metrics"),1.f/halfW,1.f/halfH,halfW,halfH);
+  glBegin(GL_QUADS);glVertex2f(-1,-1);glVertex2f(1,-1);glVertex2f(1,1);glVertex2f(-1,1);glEnd();
+ }
+ halfOn=1;
+}
+static void sceneDirectEnd(void){
+ if(!sceneTex[0])return;
+ for(int i=0;i<4;i++)glBindSampler(i,0);
+ sceneTex[0]=sceneTex[1]=0;
+}
+#endif
 static void coastBind(int unit,int id){
+#ifdef OR2_PORT
+ if(sceneTex[0]&&(id==D_COLOR||id==D_Z)){
+  glActiveTexture(GL_TEXTURE0+unit);glBindTexture(GL_TEXTURE_2D,sceneTex[id==D_Z]);return;
+ }
+#endif
  glActiveTexture(GL_TEXTURE0+unit);glBindTexture(GL_TEXTURE_2D,coast.tex[id]);
 }
 /* During TAA, all depth reads are made into separate intermediate FBOs.
@@ -152,13 +240,29 @@ static int coastPass(int n,int dst,GLuint target,int src,int aux,int glow){
   }
  }
  glViewport(0,0,n==6?1:w/scale,n==6?1:h/scale);
+#ifdef OR2_PORT
+ if(dst>=0){glClearColor(0,0,0,0);glClear(GL_COLOR_BUFFER_BIT);} /* all of it is drawn over: nothing to load */
+ else
+#endif
  if(n==3){glClearColor(0,0,0,0);glClear(GL_COLOR_BUFFER_BIT);}
  coastBind(0,src);
  if(coastDepth&&dst>=0){
   glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,coastDepth);
  }else coastBind(1,D_Z);
  coastBind(2,aux);coastBind(3,glow);
- GLuint p=n==10?dualTemporal:coast.program[n];glUseProgram(p);
+#ifdef OR2_PORT
+ if(n==0&&halfOn){
+  glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,halfTex[0]);
+  glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,halfTex[1]);glBindSampler(2,sceneSampler[1]);
+ }
+ GLuint p=n==0&&halfOn?halfProgram[1]:n==10?dualTemporal:coast.program[n];
+#else
+ GLuint p=n==10?dualTemporal:coast.program[n];
+#endif
+ glUseProgram(p);
+#ifdef OR2_PORT
+ if(n==0&&halfOn)glUniform1f(glGetUniformLocation(p,"farTaps"),8.f);
+#endif
  glUniform1f(glGetUniformLocation(p,"nearZ"),sceneNear());
  if(n==2)glUniform1f(glGetUniformLocation(p,"cutoutAA"),current.detail[3]*(current.advanced[2]?.065f:.12f));
  glUniform4f(glGetUniformLocation(p,"metrics"),1.f/w,1.f/h,w,h);
@@ -171,6 +275,9 @@ static int coastPass(int n,int dst,GLuint target,int src,int aux,int glow){
  glUniform4f(glGetUniformLocation(p,"advanced"),opt[0]*.165f,mapped?1.f/sunMap.size:0,
               .21f*opt[2]+.12f,coast.valid);
  glBegin(GL_QUADS);glVertex2f(-1,-1);glVertex2f(1,-1);glVertex2f(1,1);glVertex2f(-1,1);glEnd();
+#ifdef OR2_PORT
+ if(n==0&&halfOn)glBindSampler(2,sceneSampler[0]);
+#endif
  return 1;
 }
 /* Optional A/B check runs before sprites. Log counts only, never save scene data. */
@@ -204,8 +311,13 @@ static void advancedProbe(GLuint target){
 static void flowReset(void);
 static void flowCapture(GLuint target);
 static int taDrawGhost(void);
+static unsigned coastLast=~0u; /* the frame it last ran in */
+static int coastWanted(void){
+ const int *a=current.fx,*opt=current.advanced;
+ return a[0]|a[1]|a[3]|a[4]|a[5]|a[6]|a[7]|a[8]|opt[0]|opt[1]|opt[2]|opt[3]|current.detail[3];
+}
 static void coastDraw(void){
- static unsigned last=~0u;
+#define last coastLast
  if((last==g_frame&&!photoPass)||!inRace()||coast.status<0)return;
  GLint target,vp[4],read,old,unpack,unit,sampler=0;
  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&target);
@@ -220,6 +332,7 @@ static void coastDraw(void){
  glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE,&face);
  if(kind!=GL_TEXTURE||face)return;
  last=g_frame;motionCopy=0;
+#undef last
  int *a=current.fx,*opt=current.advanced,taa=opt[2],aa=a[5]&&!taa;
  if(!(a[0]|a[1]|a[3]|a[4]|aa|a[6]|a[7]|a[8]|opt[0]|opt[1]|opt[3]|taa|current.detail[3])){
    taDrawGhost();if(current.refresh&&!photoPass)flowCapture(target);return;
@@ -240,16 +353,26 @@ static void coastDraw(void){
  if(getenv("OR2_PROBE")&&g_frame%300==0)fprintf(stderr,"[receiver] %u %d GL %x\n",g_frame,masked,glGetError());
  coastInit(or2_w,or2_h);if(coast.status<0)goto restore;
  glBindFramebuffer(GL_READ_FRAMEBUFFER,target);glReadBuffer(GL_COLOR_ATTACHMENT0);
- coastBind(0,D_COLOR);glCopyTexSubImage2D(GL_TEXTURE_2D,0,0,0,0,0,or2_w,or2_h);
+#ifdef OR2_PORT
+ if(!(aa&&sceneDirect()))
+#endif
+ {coastBind(0,D_COLOR);glCopyTexSubImage2D(GL_TEXTURE_2D,0,0,0,0,0,or2_w,or2_h);}
  coastDepth=taa?sceneDepth():0;
  if(coastDepth){
   glGetIntegeri_v(GL_SAMPLER_BINDING,1,&sampler);
   glBindSampler(1,coastNearest);
- }else{
+ }else
+#ifdef OR2_PORT
+ if(!sceneTex[0])
+#endif
+ {
   coastBind(1,D_Z);glCopyTexSubImage2D(GL_TEXTURE_2D,0,0,0,0,0,or2_w,or2_h);
  }
  if((a[4]||a[6]||a[8])&&!coastPass(1,D_GLOW,target,D_COLOR,D_COLOR,D_COLOR))goto restore;
  if((a[4]||a[8])&&!coastPass(6,D_POINT,target,D_COLOR,D_COLOR,D_GLOW))goto restore;
+#ifdef OR2_PORT
+ if(a[0]||a[1]||a[8])halfDepth();
+#endif
  if((a[0]||a[1]||a[8])&&!coastPass(0,D_AO,target,D_COLOR,D_COLOR,D_POINT))goto restore;
  if((a[4]||a[6])&&!coastPass(7,D_LIGHT,target,D_COLOR,D_POINT,D_GLOW))goto restore;
  if(!coastPass(2,(aa||taa)?D_SCENE:-1,target,D_COLOR,D_AO,D_LIGHT))goto restore;
@@ -284,12 +407,18 @@ static void coastDraw(void){
  }
  if(aa&&coastPass(3,D_EDGES,target,D_SCENE,D_AREA,D_SEARCH)&&
     coastPass(4,D_WEIGHT,target,D_EDGES,D_AREA,D_SEARCH)&&
+#ifdef OR2_PORT
+    (sceneDirectEnd(),1)&&
+#endif
     coastPass(5,-1,target,D_SCENE,D_WEIGHT,D_SEARCH))coast.aa=1;
  glBindFramebuffer(GL_DRAW_FRAMEBUFFER,target);
  if(taDrawGhost())motionCopy=0; /* include it in the optical half-step */
  if(current.refresh&&!photoPass)flowCapture(target);
  if(getenv("OR2_PROBE")&&g_frame%300==0)fprintf(stderr,"[coast] f%u preset %d AA %d SSR %d map %d draws %u target %d/%d TAA %d history %d GL %x\n",g_frame,current.style,coast.aa,opt[0],sunMap.size,sunMap.draws,sunMap.target,target,taa,coast.valid,glGetError());
 restore:
+#ifdef OR2_PORT
+ sceneDirectEnd();
+#endif
  if(coastDepth){glBindSampler(1,sampler);coastDepth=0;}
  glUseProgram(old);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,target);glBindFramebuffer(GL_READ_FRAMEBUFFER,read);
  glPopClientAttrib();glBindBuffer(GL_PIXEL_UNPACK_BUFFER,unpack);glPopAttrib();glActiveTexture(unit);

@@ -72,6 +72,7 @@ static int studioScene(const Viewfinder *p){
  glDisable(GL_SCISSOR_TEST);glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);
  glDepthFunc(GL_LEQUAL);glClearDepth(1.0);glEnable(GL_CULL_FACE);
  glColorMask(1,1,1,1);glDisable(GL_BLEND);glDisable(GL_STENCIL_TEST);
+ if(pauseAlpha)glEnable(GL_ALPHA_TEST);
  setLens(camera);
  guest_call(&nested,0x80b897c,NULL,0);
  photoPass=0;

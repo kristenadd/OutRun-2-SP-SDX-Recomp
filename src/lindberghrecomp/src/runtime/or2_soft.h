@@ -116,7 +116,7 @@ static void softQuad(GLuint p,int pass,float dx,float dy){
  glUniform2f(glGetUniformLocation(p,"axis"),dx,dy);
  glBegin(GL_QUADS);glVertex2f(-1,-1);glVertex2f(1,-1);glVertex2f(1,1);glVertex2f(-1,1);glEnd();
 }
-int or2_soft_shadow(unsigned color){
+static int softShadow(unsigned color){
  static GLuint program,fb,tex[2];static int width,height,failed;
  const int strength=current.fx[10],softness=current.fx[11];
  if(failed||(!softness&&strength==2)||!inRace()||!glIsEnabled(GL_STENCIL_TEST))return 0;
@@ -204,3 +204,14 @@ restore:
  glBindFramebuffer(GL_DRAW_FRAMEBUFFER,dst);glUseProgram(old);glPopAttrib();glActiveTexture(unit);
  return ok;
 }
+#ifdef OR2_PORT
+/* from the game's thread, as or2_sprite */
+#include "render_queue.h"
+static void softJob(void *p){unsigned *v=p;v[1]=(unsigned)softShadow(v[0]);}
+int or2_soft_shadow(unsigned color){
+ if(!inRace()||(!current.fx[11]&&current.fx[10]==2))return 0;
+ unsigned v[2]={color,0};glq_call(softJob,v);return (int)v[1];
+}
+#else
+int or2_soft_shadow(unsigned color){return softShadow(color);}
+#endif

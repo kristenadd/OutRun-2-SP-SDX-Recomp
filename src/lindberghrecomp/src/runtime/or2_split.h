@@ -1,6 +1,7 @@
 /* Local two-cabinet transport for Jennifer_VGA. One 0x4e0-byte frame per station. */
 typedef struct {float offset[3],pitch,yaw,zoom,ev,blur,focus;int hud;} Viewfinder;
 static int photoPass;
+static int pauseAlpha; /* the game still counts on its alpha test when the pit stop opened */
 static void studioGrab(void);
 enum {PACKET_BYTES=0x4e0, VS_SAMPLES=120*75};
 typedef struct {

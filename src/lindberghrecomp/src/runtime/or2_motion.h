@@ -32,6 +32,10 @@ static void flowStamp(int full,Uint64 stamp){
   const char *path=getenv("OR2_MOTION_LOG");
   if(path&&getenv("OR2_QA_CFG")&&getenv("OR2_PROBE"))stats=fopen(path,"w");
  }
+#ifdef OR2_PORT
+ if(stats)fprintf(stats,"%u,%d,%llu,0,0,0,0,%u,%u,%d\n",g_frame-(stamp?1:full),full,(unsigned long long)SDL_GetPerformanceCounter(),rd32(GVA(0x830b748)),(unsigned)scorePeak,(int)serial);
+ (void)detail;
+#else
  if(stats){
   Uint64 now=stamp?stamp:SDL_GetPerformanceCounter();DXGI_FRAME_STATISTICS display={0};UINT present=0;
   if(hdr.swap){
@@ -48,9 +52,11 @@ static void flowStamp(int full,Uint64 stamp){
      stamp?flip.timer:rd32(GVA(0x830b748)),stamp?flip.score:scorePeak,stamp?flip.packet:serial,(unsigned long long)frameClock.ready,
      (unsigned long long)(stamp&&!full?flip.midDue:frameClock.due),(unsigned long long)(stamp&&!full?flip.midSubmit:frameClock.submit));
  }
+#endif
 }
 static void finishFull(void){
  if(!flip.pending)return;
+#ifndef OR2_PORT
  /* Present can synchronously message the window owner. */
  while(MsgWaitForMultipleObjects(1,&flip.done,FALSE,INFINITE,QS_SENDMESSAGE)==WAIT_OBJECT_0+1){
   MSG msg;PeekMessageW(&msg,NULL,0,0,PM_NOREMOVE);
@@ -61,6 +67,7 @@ static void finishFull(void){
   flowStamp(0,flip.midStamp);if(pair)seatSample(flip.midStamp);
  }
  flowStamp(1,flip.stamp);if(pair)seatSample(flip.stamp);
+#endif
 }
 static int outputReadback(void){
  if(!getenv("LINDBERGH_SHOT"))return 0;

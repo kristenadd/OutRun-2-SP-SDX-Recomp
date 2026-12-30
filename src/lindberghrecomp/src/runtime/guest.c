@@ -28,8 +28,14 @@
 #define PAGE      0x1000u
 /* Windows reserves address space in 64 KB regions whatever the page size is. */
 #define GRAN      0x10000u
-#define STACK_TOP 0xBFFF0000u     /* about where Linux/i386 puts it, 64 KB aligned */
 #define STACK_SZ  (8u << 20)
+#if defined(OR2_PORT) && !defined(__LP64__)
+#define GUEST32   1               /* the kernel's half may start below 0xBFFF0000 */
+static uint32_t g_stack_top;
+#define STACK_TOP g_stack_top
+#else
+#define STACK_TOP 0xBFFF0000u     /* about where Linux/i386 puts it, 64 KB aligned */
+#endif
 
 static uint32_t g_entry;
 static uint32_t g_brk;
@@ -41,7 +47,10 @@ static void *reserve(uint32_t addr, uint32_t size)
 {
 #if defined(RECOMP_GUEST_BASE) && defined(_WIN32)
     return VirtualAlloc(G2H(addr), size, MEM_COMMIT, PAGE_READWRITE);
-#elif defined(RECOMP_GUEST_BASE)
+#elif defined(RECOMP_GUEST_BASE) || defined(GUEST32)
+#ifdef GUEST32
+    if (addr + size > 0x09400000u) return NULL;     /* guest_mem.c's IMAGE_HI */
+#endif
     /* The whole window is already mapped read/write (guest_mem.c); a
      * "reservation" is just a range inside it. */
     (void)size;
@@ -100,7 +109,7 @@ uint32_t guest_copy_reloc(const char *name)
 
 int guest_load(const char *elf_path, int argc, char **argv)
 {
-#ifdef RECOMP_GUEST_BASE
+#if defined(RECOMP_GUEST_BASE) || defined(GUEST32)
     if (guest_mem_init() != 0) return -1;
 #endif
     FILE *f = fopen(elf_path, "rb");
@@ -161,10 +170,16 @@ int guest_load(const char *elf_path, int argc, char **argv)
     scan_copy_relocs(img, (size_t)len);
     free(img);
 
+#ifdef GUEST32
+    void *stk = guest_alloc(STACK_SZ, GRAN);
+    if (!stk) return -1;
+    g_stack_top = H2G(stk) + STACK_SZ;
+#else
     if (!reserve((STACK_TOP - STACK_SZ) & ~(GRAN - 1), STACK_SZ)) {
         fprintf(stderr, "cannot map the guest stack\n"); return -1;
     }
     memset(G2H(STACK_TOP - STACK_SZ), 0, STACK_SZ);
+#endif
 
     /* The initial stack, exactly as the kernel lays it out for _start:
      *   esp -> argc, argv[0..argc-1], NULL, envp[0..], NULL, auxv, AT_NULL
@@ -204,7 +219,7 @@ uint32_t guest_brk(uint32_t newbrk)
     /* brk(0) queries; a grow commits more pages. The recompiled CRT uses this
      * before it ever reaches mmap, so it has to work from the first call. */
     if (newbrk > g_brk) {
-#ifdef RECOMP_GUEST_BASE
+#if defined(RECOMP_GUEST_BASE) && !defined(GUEST32)
         if (newbrk > 0x20000000u) return g_brk;   /* guest_alloc's heap starts here */
 #endif
         uint32_t lo = (g_brk + PAGE - 1) & ~(PAGE - 1);

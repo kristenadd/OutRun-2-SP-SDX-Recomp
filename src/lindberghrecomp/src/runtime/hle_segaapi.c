@@ -263,6 +263,7 @@ static SDL_Thread *sinkThread;
 static SDL_sem *sinkFinish;
 static int watchDefault(void *arg){
  (void)arg;
+#ifndef OR2_PORT       /* SDL follows the default output by itself elsewhere */
  HRESULT init=CoInitializeEx(NULL,COINIT_MULTITHREADED);
  IMMDeviceEnumerator *list=NULL;
  if(SUCCEEDED(CoCreateInstance(&CLSID_MMDeviceEnumerator,NULL,CLSCTX_INPROC_SERVER,&IID_IMMDeviceEnumerator,(void**)&list))){
@@ -280,6 +281,7 @@ static int watchDefault(void *arg){
   IMMDeviceEnumerator_Release(list);
  }
  if(SUCCEEDED(init))CoUninitialize();
+#endif
  return 0;
 }
 static void finishMonitor(void){

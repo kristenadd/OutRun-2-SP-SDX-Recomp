@@ -314,6 +314,10 @@ static int binding_expr(Tr *t, const char *b, char *out, size_t n)
                 snprintf(out, n, "%s", classic[i]);
                 return 1;
 #endif
+#ifdef OR2_PORT
+                snprintf(out, n, "va_%d", i);   /* pgl.c feeds one input per index, as NVIDIA does */
+                return 1;
+#endif
                 t->gen_alias = 1;
                 snprintf(out, n, "(u_gen[%d] > 0.5 ? va_%d : %s)", i, i, classic[i]);
                 return 1;
@@ -669,7 +673,7 @@ static int dst_parse(Tr *t, const char *d_in, Dst *d)
         sw = NULL;
         if (dot) {
             int ok = 1; size_t L = strlen(dot + 1);
-            for (char *q = dot + 1; *q; q++) if (!strchr("xyzw", *q)) ok = 0;
+            for (char *q = dot + 1; *q; q++) if (!strchr("xyzwrgba", *q)) ok = 0;
             if (ok && L >= 1 && L <= 4) { *dot = 0; sw = dot + 1; }
         }
         if (!output_expr(t, s, d->lv, sizeof d->lv)) return 0;
@@ -1226,7 +1230,9 @@ static char *translate(int stage, const char *src_in, Tr *t)
                               "sampler2D ss_",      /* the compare done in the shader (shadow_compare) */
                               "sampler2DArray sl_" };
 #else
+#ifndef OR2_PORT
         if (!stage && !t->nmat && !t->pos_invariant) bput(&g, "uniform mat4 u_reproj;\n");
+#endif
         static const char *const sty[] = { "", "sampler1D s1_", "sampler2D s2_", "sampler3D s3_",
                                            "samplerCube sc_", "sampler2DRect sr_", "sampler2DShadow ss_", "sampler2D sl_" };
 #endif
@@ -1265,7 +1271,11 @@ static char *translate(int stage, const char *src_in, Tr *t)
             if (!t->nmat && !t->pos_invariant && gl4es_mv_shaders) bput(&g, "  gl4es_mvPre = gl_Position;\n  gl_Position = u_reproj[gl_ViewID_OVR] * gl_Position;\n");
             else
 #endif
+#ifndef OR2_PORT
             if (!t->nmat && !t->pos_invariant) bput(&g, "  gl_Position = u_reproj * gl_Position;\n");
+#else
+            {}
+#endif
         } else {
             if (t->fog_mode) {
                 const char *f = t->fog_mode == 1 ? "(gl_Fog.end - gl_FogFragCoord) * gl_Fog.scale" :
@@ -2613,3 +2623,24 @@ int arb_camera_basis(float right[3], float up[3], float fwd[3])
 /* the programs a draw now would use (0: none), for the frame map */
 unsigned arb_bound_vp(void) { return g_enabled[0] ? g_bound[0] : 0; }
 unsigned arb_bound_fp(void) { return g_enabled[1] ? g_bound[1] : 0; }
+
+#ifdef OR2_PORT
+/* The port's renderer (src/port/pgl_prog.c) runs the game's programs itself:
+ * the translation, with what it has to feed. */
+#include "../../../port/arbinfo.h"
+char *arb_translate_info(int stage, const char *src, ArbInfo *o)
+{
+    static Tr t;
+    char *g = translate(stage, src, &t);
+    memset(o, 0, sizeof *o);
+    if (!g) { snprintf(o->err, sizeof o->err, "%s", t.err); return NULL; }
+    o->nmat = t.nmat;
+    for (int i = 0; i < t.nmat; i++) { o->mat[i].which = t.mat[i].which; o->mat[i].index = t.mat[i].index; o->mat[i].mod = t.mat[i].mod; }
+    o->env_hi = t.env_hi; o->local_hi = t.local_hi;
+    for (int i = 0; i < 16; i++) o->tex_target[i] = t.tex_target[i];
+    o->nlit = t.nlit;
+    memcpy(o->lit_idx, t.lit_idx, sizeof o->lit_idx);
+    memcpy(o->lit, t.lit, sizeof o->lit);
+    return g;
+}
+#endif

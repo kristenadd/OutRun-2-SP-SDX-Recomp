@@ -45,6 +45,12 @@
 #define FOOTERS 0
 #include "../../third_party/dlmalloc/malloc.c"
 
+#if defined(OR2_PORT) && !defined(__LP64__)
+/* A 32-bit process: the window is its own address space, and only the heap is
+ * ours to place. A guest address is the host's own (base 0), or with
+ * RECOMP_GUEST_BASE the host's less a base that wraps round 4 GB. */
+#define GUEST32     1
+#endif
 #define WINDOW      (1ull << 32)
 #define GUARD       0x10000u          /* overrun past 0xFFFFFFFF lands here */
 #define HEAP_LO     0x20000000u
@@ -74,6 +80,39 @@ static LONG CALLBACK guest_commit_fault(EXCEPTION_POINTERS *e)
 }
 #endif
 
+#ifdef GUEST32
+#define IMAGE_LO    0x08040000u
+#define IMAGE_HI    0x09400000u       /* the image ends at 0x0896AEC0; then its brk */
+int guest_mem_init(void)
+{
+    if (g_heap) return 0;
+    uint8_t *want = (uint8_t *)IMAGE_LO;
+#ifdef RECOMP_GUEST_BASE
+    want = NULL;
+#endif
+    /* Old kernels take MAP_FIXED_NOREPLACE for a hint, so the address is
+     * checked. Android may have put its own process there: then the caller
+     * uses the build with a base. */
+    void *p = mmap(want, IMAGE_HI - IMAGE_LO, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED || (want && p != want)) {
+        fprintf(stderr, "[mem] the game's address %#x is taken\n", IMAGE_LO);
+        if (p != MAP_FAILED) munmap(p, IMAGE_HI - IMAGE_LO);
+        return -1;
+    }
+    g_guest_base = (uint8_t *)((uintptr_t)p - IMAGE_LO);
+    size_t n = 768u << 20;
+    void *h = MAP_FAILED;
+    for (; n >= (256u << 20); n -= 64u << 20) {
+        h = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (h != MAP_FAILED) break;
+    }
+    if (h != MAP_FAILED) g_heap = create_mspace_with_base(h, n, 1);
+    if (!g_heap) { fprintf(stderr, "[mem] cannot create the guest heap\n"); return -1; }
+    fprintf(stderr, "[mem] 32-bit: base %p, heap %p, %zu MB\n", (void *)g_guest_base, h, n >> 20);
+    return 0;
+}
+#else
 int guest_mem_init(void)
 {
     if (g_guest_base) return 0;
@@ -112,6 +151,7 @@ int guest_mem_init(void)
             p, HEAP_LO, HEAP_HI);
     return 0;
 }
+#endif
 
 void *guest_alloc(size_t n, size_t align)
 {
@@ -145,6 +185,10 @@ size_t guest_alloc_size(void *p)
 uint32_t guest_addr_of(const void *p, const char *file, int line)
 {
     if (!p) return 0;
+#ifdef GUEST32
+    (void)file; (void)line;
+    return (uint32_t)((uintptr_t)p - (uintptr_t)g_guest_base);
+#else
     uintptr_t off = (uintptr_t)((const uint8_t *)p - g_guest_base);
     if ((const uint8_t *)p < g_guest_base || off >= WINDOW) {
         fprintf(stderr,
@@ -156,6 +200,7 @@ uint32_t guest_addr_of(const void *p, const char *file, int line)
         abort();
     }
     return (uint32_t)off;
+#endif
 }
 
 /* Interned copies of host strings, for calls whose result the caller treats as

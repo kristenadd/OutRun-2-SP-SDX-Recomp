@@ -11,4 +11,8 @@ void glq_set_name_source(uint32_t (*reserve)(uint32_t n), void (*adopt_buffers)(
 uint32_t glq_job(void (*job)(void *), void *arg);
 void glq_wait(uint32_t seq);
 void glq_drain(void);
+/* Run fn with everything queued before it done, and wait for it: for code of
+ * ours that the game calls between its draws and that uses GL directly. Runs
+ * it at once if there is no worker, or on it. */
+void glq_call(void (*fn)(void *), void *arg);
 void glq_report(unsigned frames);

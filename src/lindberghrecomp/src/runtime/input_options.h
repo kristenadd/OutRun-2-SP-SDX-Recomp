@@ -1,7 +1,9 @@
 #ifndef HOTD4_INPUT_OPTIONS_H
 #define HOTD4_INPUT_OPTIONS_H
 /* Windows desktop preferences and per-device lightgun input. Included by host_sdl. */
+#ifndef OR2_PORT
 #include <SDL_syswm.h>
+#endif
 #include "coop_mouse.h"
 static int input_pref_mode, input_active_mode, input_pref_aa, input_prefs_loaded;
 static int raw_suspended;
@@ -11,6 +13,7 @@ static const float mouse_speeds[] = {0.50f, 0.75f, 1.00f, 1.25f, 1.50f, 2.00f, 2
 static const wchar_t *mouse_smoothing_names[] = {L"Off", L"Low", L"High"};
 static unsigned raw_held, remote_held;
 static CoopMouse remote_aim;
+#ifndef OR2_PORT
 static HHOOK remote_hook;
 static HANDLE remote_thread,remote_ready;
 static DWORD remote_thread_id;
@@ -19,12 +22,15 @@ static RemotePacket remote_packets[512];
 static unsigned remote_read,remote_write;
 static int remote_overflow;
 static SRWLOCK remote_lock=SRWLOCK_INIT;
+#endif
 #define REMOTE_WARP_TAG ((ULONG_PTR)0x48345032u)
 static char input_guns[2][1024];
 static char raw_active_guns[2][1024];
+#ifndef OR2_PORT
 static HANDLE raw_assigned[2];
 static WNDPROC raw_previous_proc;
 static HWND raw_window;
+#endif
 static const wchar_t *input_mode_names[] = {L"Mouse (Absolute)", L"Mouse (Raw Relative)", L"Lightgun (Raw Input)", L"Co-op: Gun P1 + Mouse P2", L"Co-op: Gun P1 + Mouse P2 (Relative)"};
 static void input_path(char *out, size_t cap, const char *file)
 {
@@ -103,6 +109,7 @@ static void input_option_cycle(int row, int delta)
         for(int i=0;i<4;i++)if(samples[i]==input_pref_aa)at=i;
         input_pref_aa=samples[(at+4+delta)%4];snprintf(value,sizeof value,"%d",input_pref_aa);input_write("aa-profile.txt",value);
     }
+#ifndef OR2_PORT
     if(row==1 || row==2){
         if(input_pref_mode<2 || (row==2 && input_pref_mode>=3))return;
         int pl=row-1; UINT count=0;
@@ -120,6 +127,7 @@ static void input_option_cycle(int row, int delta)
         strcpy(input_guns[pl],paths[(at+n+delta)%n]);
         input_write(pl?"raw-gun2.txt":"raw-gun1.txt",input_guns[pl]);free(list);
     }
+#endif
 }
 static void input_gun_label(int pl, wchar_t *out, size_t cap)
 {
@@ -130,6 +138,9 @@ static void input_gun_label(int pl, wchar_t *out, size_t cap)
     const char *id=strstr(input_guns[pl],"VID_"); if(!id)id=input_guns[pl];
     swprintf(out,cap,L"P%d Device  < %.32hs >",pl+1,id);
 }
+#ifdef OR2_PORT
+#include "port_input.h"
+#else
 static int raw_select_player(HANDLE device, const char *path, int absolute)
 {
     if(!device)return -1;
@@ -335,4 +346,5 @@ static int raw_install(void)
     fprintf(stderr,"[raw-gun] Windows Raw Input active; absolute coordinates, per-device players, no mouse lock\n");
     return 1;
 }
+#endif
 #endif

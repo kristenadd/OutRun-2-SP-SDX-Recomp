@@ -4,11 +4,13 @@
 #define COBJMACROS
 #endif
 #include <windows.h>
+#ifndef OR2_PORT
 #include <initguid.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mmdeviceapi.h>
+#endif
 #define RADIO_FRAMES 96000
 static struct {
  SDL_Thread *thread;
@@ -19,10 +21,12 @@ static struct {
  uint64_t played;
  int wanted,ready,done,failed;
 } deck;
+#ifndef OR2_PORT
 static __typeof__(&MFStartup) startMF;
 static __typeof__(&MFShutdown) stopMF;
 static __typeof__(&MFCreateMediaType) createType;
 static __typeof__(&MFCreateSourceReaderFromURL) createReader;
+#endif
 static int drainRadio(SDL_AudioStream *stream,int serial,uint64_t limit){
  float block[2048];
  while(SDL_AudioStreamAvailable(stream)>0){
@@ -46,6 +50,9 @@ static int drainRadio(SDL_AudioStream *stream,int serial,uint64_t limit){
  }
  return 1;
 }
+#ifdef OR2_PORT
+#include "port_decoder.h"
+#else
 static int decodeLocal(const wchar_t *path,int serial){
  IMFSourceReader *reader=NULL;
  IMFMediaType *want=NULL,*got=NULL;
@@ -104,8 +111,12 @@ end:
  if(reader)IMFSourceReader_Release(reader);
  return ok;
 }
+#endif
 static int radioWorker(void *unused){
  (void)unused;
+#ifdef OR2_PORT
+ int active=1,last=0;
+#else
  HRESULT co=CoInitializeEx(NULL,COINIT_MULTITHREADED);
  HMODULE plat=LoadLibraryExW(L"mfplat.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
  HMODULE rw=LoadLibraryExW(L"mfreadwrite.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -116,6 +127,7 @@ static int radioWorker(void *unused){
  }
  int active=SUCCEEDED(co)&&startMF&&stopMF&&createType&&createReader&&SUCCEEDED(startMF(MF_VERSION,MFSTARTUP_FULL));
  int last=0;
+#endif
  while(!SDL_AtomicGet(&deck.quit)){
   if(last==SDL_AtomicGet(&deck.serial)){SDL_Delay(12);continue;}
   wchar_t file[1024];
@@ -129,9 +141,11 @@ static int radioWorker(void *unused){
   }
   UNLOCK();
  }
+#ifndef OR2_PORT
  if(active)stopMF();
  if(rw)FreeLibrary(rw);if(plat)FreeLibrary(plat);
  if(SUCCEEDED(co))CoUninitialize();
+#endif
  return 0;
 }
 static void radioShutdown(void){

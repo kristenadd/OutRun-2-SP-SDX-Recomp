@@ -171,6 +171,10 @@ void or2_load(void){
  char code[2]={(char)('0'+bootRegion),0};
  _putenv_s("LINDBERGH_REGION",code);_putenv_s("LINDBERGH_COUNTRY",code);
  activeRes=current.resolution;or2_w=widths[activeRes];or2_h=heights[activeRes];activeReflection=current.reflect;or2_cube=128<<activeReflection;if(split_id){arcade_free=1;activeRes=getenv("OR2_PROBE")&&!getenv("OR2_FULL")?0:9;or2_w=widths[activeRes];or2_h=heights[activeRes];if(split_vertical){or2_w=1920;or2_h=2160;}}
+#ifdef OR2_PORT
+ {const char *size=getenv("OR2_SIZE");int w=0,h=0;     /* a 4:3 screen's own size, with LINDBERGH_WIDE=0 */
+  if(size&&sscanf(size,"%dx%d",&w,&h)==2&&w>=320&&h>=240){or2_w=w;or2_h=h;}}
+#endif
  or2_params();
 }
 static int commit_settings(void){

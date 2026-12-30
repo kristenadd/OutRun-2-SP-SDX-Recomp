@@ -227,6 +227,12 @@ static const struct { const char *name; uint8_t kind, a, b, c; } T[] = {
      * of The House of the Dead 4) */
     { "glDeleteBuffers", C_VEC, 1, 0, 4 }, { "glDeleteBuffersARB", C_VEC, 1, 0, 4 },
     { "glDeleteTextures", C_VEC, 1, 0, 4 },
+#ifdef OR2_PORT
+    { "glPushAttrib", C_VAL }, { "glPopAttrib", C_VAL },
+    { "glBindProgramNV", C_VAL }, { "glProgramParameter4fNV", C_VAL },
+    { "glPointParameterf", C_VAL }, { "glPointParameterfv", C_BLOB, 1, 12 },
+    { "glBeginOcclusionQueryNV", C_VAL }, { "glEndOcclusionQueryNV", C_VAL },
+#endif
     /* the client arrays */
     { "glBindBuffer", C_BIND }, { "glBindBufferARB", C_BIND },
     { "glEnableClientState", C_ENABLE_CS }, { "glDisableClientState", C_DISABLE_CS },
@@ -576,6 +582,7 @@ static void *worker(void *arg)
         }
         Rec *r = (Rec *)(g_ring + (uint32_t)(t % RING_SIZE));
         uint32_t size = r->size;
+        const int async = r->kind == R_ASYNC;      /* once the tail moves, the record is the game's again */
         switch (r->kind) {
         case R_STOP:
             if (g_release_context) g_release_context();
@@ -601,7 +608,7 @@ static void *worker(void *arg)
             break;
         }
         atomic_store_explicit(&g_tail, t + size, memory_order_release);
-        if (r->kind != R_ASYNC) wake_game();
+        if (!async) wake_game();
     }
     return NULL;
 }
@@ -972,10 +979,17 @@ static int mirror_call(CPU *c, HleId id)
     return 0;
 }
 
+#ifdef OR2_PORT
+#include <math.h>
+#include "port_glshadow.h"
+#endif
 static void glq_hook(CPU *c, HleId id, HleHandler fn)
 {
     const Cls *k = cls(id);
     uint32_t a0 = A32(0);
+#ifdef OR2_PORT
+    if (xshadow(c, id, fn)) return;
+#endif
     if (__builtin_expect(k->sh, 0) && shadow_state(c, id)) return;
     if (__builtin_expect(k->mirror, 0) && mirror_call(c, id)) return;
     if (__builtin_expect(k->inv, 0)) client_state_unknown();
@@ -1167,6 +1181,12 @@ void glq_wait(uint32_t seq)
 
 static void nothing(void *a) { (void)a; }
 void glq_drain(void) { if (g_on) glq_wait(glq_job(nothing, NULL)); }
+int glq_wrong_thread(void) { return g_on && !pthread_equal(pthread_self(), g_thread); }
+void glq_call(void (*fn)(void *), void *arg)
+{
+    if (!g_on || pthread_equal(pthread_self(), g_thread)) fn(arg);
+    else glq_wait(glq_job(fn, arg));
+}
 
 void glq_report(unsigned frames)
 {
@@ -1223,6 +1243,9 @@ int glq_start(int (*release)(void), int (*take)(void))
     }
     g_prev = g_gl_hook;
     shadow_ids();
+#ifdef OR2_PORT
+    xshadow_init();
+#endif
     g_take_context = take;
     g_release_context = release;
     if (release && !release()) { guest_free(g_ring); g_ring = NULL; return 0; }

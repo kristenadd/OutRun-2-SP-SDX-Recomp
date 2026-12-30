@@ -1,10 +1,15 @@
 #ifndef HOTD4_PHOTO_MODE_H
 #define HOTD4_PHOTO_MODE_H
 
+#ifndef OR2_PORT
 #include <wincodec.h>
+#endif
 
 enum { PHOTO_GUIDE_COMPACT = 76, PHOTO_GUIDE_EXPANDED = 151 };
 
+#ifdef OR2_PORT
+#include "port_png.h"
+#else
 static HRESULT photo_write_png(const wchar_t *path, unsigned width, unsigned height, BYTE *pixels)
 {
     HRESULT com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
@@ -39,6 +44,7 @@ static HRESULT photo_write_png(const wchar_t *path, unsigned width, unsigned hei
     return result;
 }
 
+#endif
 static int photo_save(GLuint framebuffer, int width, int height)
 {
     wchar_t directory[MAX_PATH], temporary[MAX_PATH], path[MAX_PATH];

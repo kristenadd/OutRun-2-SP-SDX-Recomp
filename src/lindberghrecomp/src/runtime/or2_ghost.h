@@ -92,6 +92,7 @@ static void taBody(float a,unsigned model){
    }
  }
 }
+static int taWanted(void){return taActive&&taHasTarget&&!taApart&&!pair&&!photoPass&&current.chrono[1]&&!taInvalid;}
 static int taDrawGhost(void){
  if(!taActive||!taHasTarget||taApart||pair||photoPass||!current.chrono[1]||
     taInvalid)return 0;

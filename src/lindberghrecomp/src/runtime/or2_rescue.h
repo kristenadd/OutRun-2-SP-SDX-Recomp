@@ -17,6 +17,12 @@ static void pad_event(const SDL_Event *e){
  if(e->type==SDL_CONTROLLERDEVICEADDED){
   int ix=e->cdevice.which;
   if((virtual_pad[0]||virtual_pad[1])&&!SDL_JoystickIsVirtual(ix))return;
+#ifdef __ANDROID__
+  /* the cabinet's own controls are player 1, and the buttons its system
+     also shows as a device (umidokey2) are not to be touched */
+  {extern int port_cabinet;const char *n=SDL_JoystickNameForIndex(ix);
+   if((port_cabinet&&!SDL_JoystickIsVirtual(ix))||(n&&!strncmp(n,"umidokey",8)))return;}
+#endif
   SDL_JoystickID id=SDL_JoystickGetDeviceInstanceID(ix);
   if(id<0||isPad(0,id)||isPad(1,id))return;
   SDL_GameController *p=SDL_GameControllerOpen(ix);if(!p)return;

@@ -18,7 +18,7 @@ static float sceneNear(void){
  return current.detail[2]&&(n==.2f||n==.4f)&&rdss(GVA(0x8713af4))==4000.f?n:.1f;
 }
 #include "or2_coast.h"
-void or2_sprite(int enter){
+static void spriteGL(int enter){
  if(enter&&photoPass!=2)coastDraw();
  if(enter&&photoPass==1)studioGrab();
  static GLint vp[4];static int changed;
@@ -29,6 +29,25 @@ void or2_sprite(int enter){
    else if(changed){int w=or2_h*16/9;glViewport((or2_w-w)/2,0,w,or2_h);}
  }else if(changed)glViewport(vp[0],vp[1],vp[2],vp[3]);
 }
+#ifdef OR2_PORT
+/* The game calls this from its own thread. With the GL on another (gl_thread.c)
+   it has to run there, in its place among the draws; the wait for that is only
+   worth it when there is something to do. */
+#include "render_queue.h"
+static int taWanted(void);
+static int spriteDone;
+static void spriteJob(void *p){spriteGL(*(int *)p);if(coastLast==g_frame)spriteDone=1;}
+void or2_sprite_frame(void){spriteDone=0;}
+void or2_sprite(int enter){
+ if(glq_active()){
+  const int wide=split_vertical||or2_w*9>or2_h*16;
+  if(!wide&&!(enter&&(photoPass||(!spriteDone&&inRace()&&(coastWanted()||current.refresh||taWanted())))))return;
+ }
+ glq_call(spriteJob,&enter);
+}
+#else
+void or2_sprite(int enter){spriteGL(enter);}
+#endif
 GLuint or2_target;
 static GLuint or2_resolved;
 static void pause_texture_setup(GLuint texture);
@@ -36,7 +55,11 @@ static void checkOutput(void){
  if(or2_target||!g_win.win)return;
  int w,h;SDL_GL_GetDrawableSize(g_win.win,&w,&h);
  if(!w||!h)return;
- if(!split_id&&!current.refresh&&w>=or2_w&&h>=or2_h&&!current.advanced[0]&&!current.advanced[1]&&!current.advanced[2]&&!current.advanced[3])return;
+ int fits=w>=or2_w&&h>=or2_h;
+#ifdef OR2_PORT
+ fits=w==or2_w&&h==or2_h; /* a larger window would have to be copied out to be scaled */
+#endif
+ if(!split_id&&!current.refresh&&fits&&!current.advanced[0]&&!current.advanced[1]&&!current.advanced[2]&&!current.advanced[3])return;
  /* Sample the final guest frame directly, including the HUD. */
  GLint old,buf,tex,unpack;
  glGetIntegerv(GL_FRAMEBUFFER_BINDING,&old);glGetIntegerv(GL_RENDERBUFFER_BINDING,&buf);

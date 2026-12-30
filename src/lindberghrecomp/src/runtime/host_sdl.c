@@ -18,7 +18,7 @@
 #include <string.h>
 
 #include <SDL.h>
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(OR2_PORT)
 #include <objc/message.h>
 #include <objc/runtime.h>
 
@@ -36,7 +36,7 @@ static void mac_activate(void)
 }
 #endif
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(OR2_PORT)
 #define COBJMACROS
 #include <windows.h>
 #endif
@@ -74,7 +74,7 @@ static SDL_atomic_t sp_practice_ready;
 void host_special_practice_ready(void){SDL_AtomicSet(&sp_practice_ready,1);}
 static int hotd4_special_menu(void){const char *v=getenv("HOTD4SP_MENU");return v && *v=='1';}
 
-#if defined(_WIN64) && !defined(LINDBERGH_OPENXR) && !defined(LINDBERGH_VULKAN)
+#if (defined(_WIN64) || defined(OR2_PORT)) && !defined(LINDBERGH_OPENXR) && !defined(LINDBERGH_VULKAN)
 #define HOTD4_DESKTOP_PAUSE 1
 #include "hotd4_controls.h"
 static int g_pause_requested;
@@ -115,7 +115,7 @@ static struct {
     int           w, h;
 } g_win;
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(OR2_PORT)
 void host_mac_fix_surface(SDL_Window *win, int w, int h);   /* host_menu_mac.m */
 #endif
 
@@ -459,6 +459,9 @@ static void notice_pad(int i){
    else if(active)noticeConsumed[i]|=mask;
  }
 }
+#ifdef OR2_PORT
+#include "port_tour.h"
+#endif
 unsigned or2_axis(unsigned ch){
  if(ch>=8)return 0;
  int seat=ch/4;ch%=4;
@@ -486,6 +489,9 @@ unsigned or2_axis(unsigned ch){
        keyX+=diff>step?step:diff< -step?-step:diff;
      }
      if(keyX)x=keyX;
+#ifdef OR2_PORT
+     if(tour_on())x=tour_steer();
+#endif
    }
    return 32768+x;
  }
@@ -493,11 +499,19 @@ unsigned or2_axis(unsigned ch){
  int v=pedal(pad,ch-1);
  if(seat==active && race_key(ch+1))v=32767;
  if(seat==active && getenv("OR2_TEST") && ch==1 && g_frame>1100 && (g_frame%180<65 || (getenv("OR2_DRIVE") && g_frame>1700)))v=32767;
+#ifdef OR2_PORT
+ if(ch==1&&tour_on())v=tour_gas(v);
+#endif
  return v>0?2*v:0;
  }
  return ch==3?32768:0;
 }
 static unsigned g_pad_held;   /* both pads, as cabinet bits */
+#ifdef OR2_PORT
+#include "render_queue.h"
+int port_in_menu;             /* for the Android cabinet's lever and buttons */
+int port_in_race(void) { return inRace(); }
+#endif
 
 static unsigned pad_bits(SDL_GameController *p, int *coin,unsigned blocked)
 {
@@ -1100,7 +1114,13 @@ static void pump(void)
         }
     }
     split_qa_input();
+#ifdef __ANDROID__
+    /* with a GL thread the system's events are gathered there: Android's
+     * activity changes take the context away and give it back */
+    while (glq_active() ? SDL_PeepEvents(&e, 1, SDL_GETEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT) > 0 : SDL_PollEvent(&e)) {
+#else
     while (SDL_PollEvent(&e)) {
+#endif
         if(notice_event(&e))continue;
         switch (e.type) {
         case SDL_CONTROLLERBUTTONDOWN:
@@ -1123,7 +1143,7 @@ static void pump(void)
             fprintf(stderr, "[window] closed by the user\n");
             host_quit();
         case SDL_WINDOWEVENT:
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(OR2_PORT)
             /* SDL refreshes the GL context on a resize, which can drop the
              * fixed drawable size: pin it again */
             if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED && g_win.gl) {
@@ -1289,7 +1309,7 @@ void host_window_hint(int w, int h)
 void host_window_title(const char *title)
 {
     if (title && *title) snprintf(g_title, sizeof g_title, "%s", title);
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(OR2_PORT)
     { extern void host_mac_app_name(const char *); host_mac_app_name(title); }
 #endif
 }
@@ -1336,6 +1356,9 @@ int host_window_open(const char *title)
         return 0;
     }
 
+#ifdef __ANDROID__
+    port_cabinet_start();
+#endif
     if(split_id&&getenv("OR2_PROBE")&&getenv("OR2_VIRTUAL")){
       for(int i=0;i<2;i++){
         int n=getenv("OR2_RESCUE_TEST")?testPad(i):SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,6,15,0);
@@ -1347,7 +1370,9 @@ int host_window_open(const char *title)
     g_win.h = env_int("LINDBERGH_HEIGHT", g_hint_h ? g_hint_h : DEFAULT_H);
 
 #ifndef LINDBERGH_VULKAN
-#if defined(__ANDROID__)
+#if defined(OR2_PORT)
+    pgl_attributes();
+#elif defined(__ANDROID__)
     /* GLES 3 under gl4es, which plays the 2.1 context the game expects. The
      * headset keeps running while the activity is paused. */
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
@@ -1404,6 +1429,9 @@ int host_window_open(const char *title)
         SDL_WINDOW_VULKAN |
 #else
         SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE |
+#ifdef OR2_PORT
+        SDL_WINDOW_ALLOW_HIGHDPI |
+#endif
 #endif
         (hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN);
     int monitor=env_int("OR2_SCREEN",0);
@@ -1445,11 +1473,13 @@ int host_window_open(const char *title)
         fprintf(stderr, "[window] SDL_CreateWindow: %s\n", SDL_GetError());
         return 0;
     }
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(OR2_PORT)
     if (!hidden) {
         mac_activate();
         host_menu_install();
     }
+#elif defined(__APPLE__)
+    { extern void port_mac_activate(void); if (!hidden) port_mac_activate(); }
 #endif
 #ifdef HOTD4_DESKTOP_PAUSE
     if (!raw_install()) {
@@ -1493,7 +1523,7 @@ int host_window_open(const char *title)
 #endif
     fprintf(stderr, "[window] game %dx%d, window %dx%d%s (fullscreen: %d, aa: %d, af: %d, raw_mouse: %d)\n",
             g_win.w, g_win.h, dw, dh,
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(OR2_PORT)
             pthread_main_np() ? "" : " (NOT on the main thread)",
 #else
             "",
@@ -1590,8 +1620,17 @@ int host_gl_context(void)
     }
     xr_frame_begin();
 #else
-#ifdef _WIN32
+#if defined(_WIN32) || defined(OR2_PORT)
     if (!videoInit()) exit(5);
+#endif
+#ifdef OR2_PORT
+    {
+        extern void pgl_prewarm(int, int, SDL_Window *, void (*)(SDL_Window *));
+        int w = 0, h = 0;
+        SDL_GL_GetDrawableSize(g_win.win, &w, &h); pgl_prewarm(w, h, g_win.win, SDL_GL_SwapWindow);
+    }
+#endif
+#ifdef _WIN32
     splitGlInit();
 #endif
     {
@@ -1606,7 +1645,7 @@ int host_gl_context(void)
         glViewport(vx, vy, vw, vh);
         glScissor(vx, vy, vw, vh);
     }
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(OR2_PORT)
     { int pw, ph; picture_size(&pw, &ph); host_mac_fix_surface(g_win.win, pw, ph); }
     /* the context started with the window's size as its viewport and
      * scissor box, which the game reads back: make them its own */
@@ -1739,6 +1778,11 @@ static Uint64 nextDeadline(void)
     static int off = -1;
     if (off < 0) off = env_int("LINDBERGH_UNPACED", 0) != 0;
     if (off || g_pace_fps <= 0) return 0;
+#ifdef OR2_PORT
+    static int race = -1;               /* OR2_PERF_FREE=1: races run as fast as they can */
+    if (race < 0) race = env_int("OR2_PERF_FREE", 0);
+    if (race && inRace() && !tour_loading()) return 0;
+#endif
     static Uint64 next;
     Uint64 f = SDL_GetPerformanceFrequency(), now = SDL_GetPerformanceCounter(), period = f / (Uint64)(g_pace_fps*(flowDouble?2:1));
     if(split_id==2&&serial&&rd8(GVA(0x870b505))){
@@ -1763,6 +1807,10 @@ static int gl_take(void) { return SDL_GL_MakeCurrent(g_win.win, g_win.gl) == 0; 
 #endif
 static void frame_gl(void *arg);
 static void host_frame_done(void);
+#ifdef OR2_PORT
+#include "port_perf.h"
+static void frame_logic(void);
+#endif
 
 void host_swap(void)
 {
@@ -1787,6 +1835,10 @@ void host_swap(void)
                 glq_start(NULL, lvk_host_thread_enter);
             }
 #else
+#ifdef OR2_PORT
+            extern uint32_t pgl_reserve_names(uint32_t); extern void pgl_adopt_buffers(uint32_t, const uint32_t *);
+            glq_set_name_source(pgl_reserve_names, pgl_adopt_buffers);
+#endif
             if (g_win.gl) { want = 2; glq_start(gl_release, gl_take); }
 #endif
         }
@@ -1795,9 +1847,17 @@ void host_swap(void)
         /* the end of this frame goes to the worker; the game waits only for
          * the frame before, so it runs at most one frame ahead */
         static uint32_t prev;
+#ifdef OR2_PORT
+        frame_logic();
+#endif
         uint32_t job = glq_job(frame_gl, NULL);
         glq_wait(prev);
         prev = job;
+#ifdef OR2_PORT
+        /* paced here, so the worker is free to answer: a wait on the worker
+         * would hold up every call of the game's that needs one */
+        if (!retry_loading()) pace();
+#endif
     } else frame_gl(NULL);
     host_frame_done();
 }
@@ -2161,7 +2221,11 @@ static void pause_text(HDC dc, HFONT font, int x, int y, const wchar_t *label, C
 }
 
 #include "or2_flow.h"
+#ifdef OR2_PORT
+#include "port_hdr.h"
+#else
 #include "or2_hdr.h"
+#endif
 static void pausePresent(int w,int h){
     if(!split_id&&hdr.state==PRESENT_SPLIT_SDR){
         int limit=0;
@@ -2556,6 +2620,7 @@ static int hotd4_pause_loop(int w, int h)
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_fbo);
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw_fbo);
     glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack);
+    pauseAlpha = glIsEnabled(GL_ALPHA_TEST);
     glPushAttrib(GL_ALL_ATTRIB_BITS);
     glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
@@ -2891,6 +2956,17 @@ static int hotd4_pause_loop(int w, int h)
 #endif
 
 
+#ifdef OR2_PORT
+/* The end of a frame, the game's part: it reads the game's memory. */
+static void frame_logic(void)
+{
+    extern void or2_music_active(int);or2_music_active(playing()>=0);
+    taEnd(rd32(GVA(0x8303cf4)));driver_tick();if(!split_id)record_frame();
+    sceneUpdate();radioTick();or2_sink_poll(0);tour_frame();
+    if(lostPads()||g_pause_requested)stop_motors();else drive_effects();
+}
+#endif
+
 /* The end of a frame: the GL and the headset's part. On the GL thread when
  * there is one. */
 static void frame_gl(void *arg)
@@ -2922,6 +2998,9 @@ static void frame_gl(void *arg)
         } else {int w,h;picture_size(&w,&h);stereo_present_desktop(0,0,w,h);}
     }
 #endif
+#ifdef OR2_PORT
+    if (!glq_active()) frame_logic();
+#else
     extern void or2_music_active(int);or2_music_active(playing()>=0);
     if(split_id&&g_frame%150==0&&getenv("OR2_PROBE"))fprintf(stderr,"[vs-input] f%u mask%ld gas%u\n",g_frame,pair->keys[0]|pair->keys[1],or2_axis(1));
     if(pair)InterlockedExchange(&pair->racing[split_id-1],inRace());
@@ -2929,10 +3008,21 @@ static void frame_gl(void *arg)
     if(pair&&pair->rate)current.refresh=pair->rate==120;
     if(pair&&pair->details){LONG d=pair->details;for(int j=0;j<5;j++)current.detail[j]=(d>>(2*j))&3;}
     sceneUpdate();radioTick();or2_sink_poll(0);
+#endif
     if(getenv("OR2_PROBE")&&g_frame%300==0)fprintf(stderr,"[arcade-test] frame %u mode %u region %u credit %u timer %u score %u speed %u\n",g_frame,rd32(GVA(0x8303cf4)),rd32(GVA(0x826a9fc)),rd8(GVA(0x89498df)),rd32(GVA(0x830b748)),scorePeak,book.peak);
     if(course_loading())coastPrepare();
+#ifndef OR2_PORT
     if(lostPads()||g_pause_requested)stop_motors();else drive_effects();
+#endif
     flowInterpose();
+#ifdef OR2_PORT
+    /* The picture is in the window already, dot for dot, and there is no filter
+     * to run over it: drawing it again would only copy it out and back. */
+    SDL_GL_GetDrawableSize(g_win.win,&or2_display_w,&or2_display_h);
+    if(!or2_target&&bootDisplay!=1&&activeRes<6&&(!current.aa||coast.aa)&&!(current.crt&&current.intensity)&&
+       or2_w==or2_display_w&&or2_h==or2_display_h)directSource=0;
+    else
+#endif
     if(bootDisplay==1||or2_target||activeRes>=6||current.aa||(current.crt&&current.intensity)||or2_w!=or2_display_w||or2_h!=or2_display_h)drawOutput(0);
     if(getenv("OR2_PROBE")&&g_frame%90==0&&rd32(GVA(0x8303cf4))==13)
         fprintf(stderr,"[load] f%u seq%ld state%u file%u timer%u\n",g_frame,serial,rd32(GVA(0x8303fe8)),rd32(GVA(0x8303ff0)),rd32(GVA(0x8303cfc)));
@@ -2993,7 +3083,13 @@ static void frame_gl(void *arg)
             if(hdr.child&&(split_id||hdr.state!=PRESENT_SPLIT_SDR))ShowWindow(hdr.child,SW_HIDE);
             flowReset();flowDouble=0;seatPrevious=0;
             coast.taa=0;
+#ifdef OR2_PORT
+            port_in_menu = 1;
+#endif
             int action = hotd4_pause_loop(win_w, win_h);
+#ifdef OR2_PORT
+            port_in_menu = 0;
+#endif
             if(hdr.state<0)hdrFree();
             if(action==RETRY_RACE){
                 if(pair)for(int k=0;k<2;k++)InterlockedExchange(&pair->retry[k],serial+2);
@@ -3041,8 +3137,21 @@ static void frame_gl(void *arg)
         allowOverlap=limit&&flowDouble&&(split_id||!env_int("OR2_SYNC_PRESENT",0));
         if(!hdrPresent(win_w,win_h,&limit)){
             if(directSource)or2_fxaa(directSource,0);
+#ifdef OR2_PORT
+            if (glq_active()) limit = 0;
+            perf_drawn();
+#endif
             if(limit){glFlush();pace();}
+#ifdef OR2_PORT
+            perf_before_swap();
+#endif
             SDL_GL_SwapWindow(g_win.win);
+#ifdef OR2_PORT
+            perf_after_swap(inRace());
+#endif
+#ifdef __ANDROID__
+            if (glq_active()) SDL_PumpEvents();
+#endif
         }
         coast.aa=0;
         allowOverlap=0;
@@ -3140,7 +3249,7 @@ static void host_frame_done(void)
             t0 = now; f0 = g_frame;
         }
     }
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(OR2_PORT)
     if (g_frame % 60u == 0) host_menu_install();
 #endif
     pump();

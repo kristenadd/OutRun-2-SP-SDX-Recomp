@@ -167,9 +167,11 @@ static int videoInit(void){
     if(glewInit()!=GLEW_OK){gpuError("OpenGL initialization failed. Install the GPU manufacturer's driver.");return 0;}
     for(int n=0;n<16&&glGetError()!=GL_NO_ERROR;n++){}
     fprintf(stderr,"[graphics] %s / %s / %s\n",glGetString(GL_VENDOR),glGetString(GL_RENDERER),glGetString(GL_VERSION));
+#ifndef OR2_PORT
     if(!GLEW_VERSION_4_3||!glCreateTextures||!glNamedFramebufferTexture||!GLEW_ARB_fragment_program||!glProgramStringARB||!glGetProgramivARB){
         gpuError("OpenGL 4.5 compatibility and ARB fragment programs required. Install your GPU manufacturer's driver.");return 0;
     }
+#endif
     GLint major=0,minor=0;
     glGetIntegerv(GL_MAJOR_VERSION,&major);glGetIntegerv(GL_MINOR_VERSION,&minor);
     if(major<4||(major==4&&minor<5)){gpuError("OpenGL 4.5 or newer is required.");return 0;}

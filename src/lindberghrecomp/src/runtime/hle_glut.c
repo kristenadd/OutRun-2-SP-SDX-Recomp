@@ -212,7 +212,12 @@ void or2_after_swap(CPU *c){
  guest_call(c,0x08087782,&start,1);
  *c=saved;
 }
+#ifdef OR2_PORT
+#include "port_files.h"
+static void h_glutSwapBuffers(CPU *c)   { extern void or2_sprite_frame(void); host_swap(); or2_sprite_frame(); or2_after_swap(c); port_file_queue(c); RET(0); }
+#else
 static void h_glutSwapBuffers(CPU *c)   { host_swap(); or2_after_swap(c); RET(0); }
+#endif
 static void h_glutPostRedisplay(CPU *c) { g_redisplay = 1; RET(0); }
 static void h_glutGetModifiers(CPU *c)  { RET((uint32_t)g_modifiers); }
 

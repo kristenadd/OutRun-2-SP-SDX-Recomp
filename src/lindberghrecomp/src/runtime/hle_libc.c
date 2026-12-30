@@ -621,6 +621,16 @@ static int host_device_refused(const char *path);   /* below, with open() */
  * found beside it; in an extracted copy shader/ is only in disk0. */
 FILE *guest_fopen(const char *path, const char *mode)
 {
+#ifdef OR2_PORT
+    {   /* OR2_TOUR (port_tour.h): the 15-stage tables, whatever the menus chose. Tests only. */
+        const char *t = getenv("OR2_TOUR");
+        if (t && *t > '0' && !strncmp(path, "media/csc_data", 14)) {
+            path = *t == '4' ? "media/csc_data_2_ren.bin" : "media/csc_data_cvt_ren.bin";
+            if (getenv("OR2_TOUR_TABLE")) path = getenv("OR2_TOUR_TABLE");       /* the stages in another order */
+            fprintf(stderr, "[tour] courses: %s\n", path);
+        }
+    }
+#endif
     FILE *f = fopen(path, mode);
     /* Keep guest-relative assets under its ELF directory while host VR
      * settings/logs use the launcher's own working directory. */
