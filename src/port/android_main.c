@@ -209,7 +209,8 @@ JNIEXPORT int SDL_main(int argc, char **argv)
     snprintf(p, sizeof p, "%s/shaders.list", root); setenv("OR2_SHADER_LIST", p, 0);
     snprintf(p, sizeof p, "%s/OutRun.ini", root);
     if (access(p, F_OK)) { FILE *o = fopen(p, "w"); if (o) { fputs(first_ini, o); fclose(o); } }
-    /* a 4:3 screen, like the cabinet's, gets the arcade's own picture, dot for dot */
+    /* a 4:3 screen gets the arcade's own shape, up to 1280x960; the cabinet, the 32-bit
+     * machine among them, 960x720: as sharp as its processor can keep up with */
     SDL_DisplayMode dm;
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO) && !SDL_GetDesktopDisplayMode(0, &dm)) {
         int w = dm.w > dm.h ? dm.w : dm.h, h = dm.w > dm.h ? dm.h : dm.w;
@@ -217,6 +218,7 @@ JNIEXPORT int SDL_main(int argc, char **argv)
         if (w * 10 < h * 15) {
             setenv("LINDBERGH_WIDE", "0", 0);
             if (h > 960) h = 960;
+            if (sizeof(void *) == 4 && h > 720) h = 720;
             snprintf(p, sizeof p, "%dx%d", h * 4 / 3, h); setenv("OR2_SIZE", p, 0);
         }
     }

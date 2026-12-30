@@ -27,6 +27,9 @@
  * is how a muted run checks there is sound to hear.
  */
 
+#ifdef __ANDROID__
+#include <sys/mman.h>
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -376,7 +379,18 @@ static void h_create(CPU *c)
         b->data = rd32(cfg + 32);
     } else {
         void *mem = guest_alloc(b->size ? b->size : 16, 16);
+#ifdef __ANDROID__
+        /* 56 of 576 KB, most never filled: whole pages are given back, and
+         * read as zeros until the game writes to them */
+        size_t n = b->size ? b->size : 16;
+        uintptr_t from = ((uintptr_t)mem + 16383) & ~(uintptr_t)16383, to = ((uintptr_t)mem + n) & ~(uintptr_t)16383;
+        if (to > from && !madvise((void *)from, to - from, MADV_DONTNEED)) {
+            memset(mem, 0, from - (uintptr_t)mem);
+            memset((void *)to, 0, (uintptr_t)mem + n - to);
+        } else memset(mem, 0, n);
+#else
         memset(mem, 0, b->size ? b->size : 16);
+#endif
         b->data = H2G(mem);
         wr32(cfg + 32, b->data);
     }

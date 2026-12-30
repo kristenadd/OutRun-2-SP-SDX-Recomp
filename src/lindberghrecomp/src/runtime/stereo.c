@@ -2522,6 +2522,10 @@ int stereo_glprof_on(void)
 static void stereo_gl_call_inner(CPU *c, HleId id, HleHandler fn);
 static void stereo_gl_call(CPU *c, HleId id, HleHandler fn)
 {
+#ifdef OR2_PORT
+    /* no headset and no wide picture made here: nothing to see to, 16,000 times a frame */
+    if (!g_on && !g_glprof && (long)g_frame != g_map_frame) { fn(c); return; }
+#endif
     /* Most calls in a busy frame - texture and fog parameters, uniforms, the
      * lighting state - are nothing to this file in the headset: no view, no
      * target, no array, nothing to record. Straight to them. */

@@ -147,7 +147,7 @@ static const char *head(void)
                   : "#version 410 core\n";
 }
 static const char *const uni =
-    "uniform mat4 pu_mvp, pu_mv, pu_pr;\nuniform mat3 pu_nm;\nuniform mat4 pu_tm[8];\nuniform vec4 pu_fogp, pu_fogc;\n";
+    "uniform highp mat4 pu_mvp, pu_mv, pu_pr;\nuniform highp mat3 pu_nm;\nuniform highp mat4 pu_tm[8];\nuniform highp vec4 pu_fogp, pu_fogc;\n";
 /* user: a shader of the runtime's own, which has a main of its own and stays as it is */
 static char *vs_text(const Conv *c, uint32_t need, int user, int points, int flat)
 {
@@ -177,9 +177,15 @@ static char *fs_text(const Conv *c, int user, GLenum alpha, int twoside, int fla
 {
     Str o = {0};
     uint32_t in = c->vary;
-    put(&o, "%s%s", head(), uni);
+    /* ES: colours are worked out in 16 bits, a tenth faster on the cabinet's Mali; coordinates
+     * stay at 32. OR2_HALF=0 is all in 32, 1 leaves the samplers at 32. */
+    static int want = -1; if (want < 0) want = getenv("OR2_HALF") ? atoi(getenv("OR2_HALF")) : 2;
+    const int half = pgl_es ? want : 0;
+    put(&o, "%s", head());
+    if (half && !user) put(&o, "precision mediump float;\n%s", half > 1 ? "precision mediump sampler2D;\nprecision mediump samplerCube;\n" : "");
+    put(&o, "%s", uni);
     if (twoside) in |= (in & 3) << 2;
-    for (int i = 0; i < 16; i++) if ((in >> i & 1) && vname(i)) put(&o, "%sin %s %s;\n", flat && i < 4 ? "flat " : "", i == 4 ? "float" : "vec4", vname(i));
+    for (int i = 0; i < 16; i++) if ((in >> i & 1) && vname(i)) put(&o, "%sin %s%s %s;\n", flat && i < 4 ? "flat " : "", i < 4 ? "" : "highp ", i == 4 ? "float" : "vec4", vname(i));
     put(&o, twoside ? "#define pi_c0 (gl_FrontFacing ? pv_c0 : pv_b0)\n#define pi_c1 (gl_FrontFacing ? pv_c1 : pv_b1)\n" : "#define pi_c0 pv_c0\n#define pi_c1 pv_c1\n");
     for (int i = 0; i < 4; i++) if (c->outs >> i & 1) put(&o, "layout(location = %d) out vec4 po_c%d;\n", i, i);
     if (strstr(c->body, "pm_shadow"))
@@ -681,6 +687,10 @@ static GLuint program_from(const char *vt, const char *ft, unsigned vu, unsigned
 /* The programs of earlier runs (OR2_SHADER_LIST), built before the game starts
  * and not in the middle of a race. Only the first start has any to build; later
  * ones load them from OR2_SHADERS. */
+/* Kept ready, 690 programs take over 30 MB. A 32-bit machine is short of that: there they are
+ * built all the same, and loaded from the cache at their first use, 2 ms each.
+ * OR2_SHADERS_LATE=0 or 1 chooses. */
+static int keep_ready(void) { const char *e = getenv("OR2_SHADERS_LATE"); return !(e ? *e != '0' : sizeof(void *) == 4); }
 void pgl_prewarm(int w, int h, void *window, void (*show)(void *))
 {
     const char *path = getenv("OR2_SHADER_LIST");
@@ -688,7 +698,7 @@ void pgl_prewarm(int w, int h, void *window, void (*show)(void *))
     if (!f) return;
     fseek(f, 0, SEEK_END); long size = ftell(f); rewind(f);
     double t0 = now_ms(), shown = 0; unsigned n = 0, made = 0; uint32_t l[2];
-    warming = 1;
+    warming = 1; heap_note("before the shader list");
     while (fread(l, 4, 2, f) == 2 && l[0] < 1u << 20 && l[1] < 1u << 20) {
         char *t[2]; int ok = 1;
         for (int i = 0; i < 2; i++) {
@@ -696,7 +706,7 @@ void pgl_prewarm(int w, int h, void *window, void (*show)(void *))
             if (!strncmp(t[i], "#version 3", 10)) t[i][10] = (char)('0' + (pgl_es - 300) / 10);
         }
         char file[1200]; snprintf(file, sizeof file, "%s/%016llx", cache_dir(), (unsigned long long)cache_key(t[0], t[1]));
-        const int fresh = ok && access(file, F_OK), keep = !getenv("OR2_SHADERS_LATE");
+        const int fresh = ok && access(file, F_OK), keep = keep_ready();
         if (ok && (fresh || keep)) {
             GLuint p = program_from(t[0], t[1], n, n);
             if (keep) {
@@ -718,7 +728,7 @@ void pgl_prewarm(int w, int h, void *window, void (*show)(void *))
             show(window);
         }
     }
-    warming = 0; fclose(f);
+    warming = 0; fclose(f); heap_note("after the shader list");
     fprintf(stderr, "[pgl] shader list: %u programs, %u built now, %.1f s\n", n, made, (now_ms() - t0) * 1e-3);
 }
 enum { LF_ALPHA = 15, LF_TWO = 16, LF_FLAT = 32, LF_PT = 64 };
@@ -864,7 +874,7 @@ static void link_load(Link *l, int user)
 
 /* --------------------------------------------- the runtime's own shaders */
 typedef struct { GLuint real; GLenum type; char *src; Conv c; int done; } Sh;
-typedef struct { GLuint real; GLuint sh[4]; int nsh; Link l; int linked; } Up;
+typedef struct { GLuint real; GLuint sh[4]; int nsh; Link l; int linked; struct { char *name; GLint at; } *loc; int nloc; } Up;
 #define NOBJ 65536
 static Sh *shs[NOBJ]; static Up *ups[NOBJ];
 GLuint PGL(glCreateShader)(GLenum t) { GLuint n = G.CreateShader(t); if (n < NOBJ) { shs[n] = calloc(1, sizeof(Sh)); shs[n]->real = n; shs[n]->type = t; } return n; }
@@ -907,13 +917,14 @@ void PGL(glCompileShader)(GLuint n)
 void PGL(glGetShaderiv)(GLuint n, GLenum p, GLint *o) { G.GetShaderiv(n, p, o); }
 void PGL(glGetShaderInfoLog)(GLuint n, GLsizei c, GLsizei *l, GLchar *o) { G.GetShaderInfoLog(n, c, l, o); }
 GLuint PGL(glCreateProgram)(void) { GLuint n = G.CreateProgram(); if (n < NOBJ) { ups[n] = calloc(1, sizeof(Up)); ups[n]->real = n; } return n; }
+static void loc_forget(Up *u);
 void PGL(glDeleteProgram)(GLuint n)
 {
     if (!n) return;
     if (pgl_user_prog == n) pgl_user_prog = 0;
     if (h_prog == n) prog_use_host(0);
     G.DeleteProgram(n);
-    if (n < NOBJ && ups[n]) { free(ups[n]); ups[n] = NULL; }
+    if (n < NOBJ && ups[n]) { loc_forget(ups[n]); free(ups[n]); ups[n] = NULL; }
 }
 void PGL(glAttachShader)(GLuint p, GLuint s) { G.AttachShader(p, s); Up *u = p < NOBJ ? ups[p] : NULL; if (u && u->nsh < 4) u->sh[u->nsh++] = s; }
 void PGL(glDetachShader)(GLuint p, GLuint s) { G.DetachShader(p, s); Up *u = p < NOBJ ? ups[p] : NULL; if (u) for (int i = 0; i < u->nsh; i++) if (u->sh[i] == s) u->sh[i--] = u->sh[--u->nsh]; }
@@ -926,7 +937,7 @@ void PGL(glLinkProgram)(GLuint p)
     Sh *v = NULL, *f = NULL;
     for (int i = 0; i < u->nsh; i++) { Sh *h = shs[u->sh[i]]; if (h && h->type == GL_VERTEX_SHADER) v = h; else if (h) f = h; }
     if (v && f && (f->c.vary & ~v->c.vary)) sh_text(v, v->c.vary | f->c.vary);
-    link_real(p, "a shader");
+    link_real(p, "a shader"); loc_forget(u);
     memset(&u->l, 0, sizeof u->l);
     u->l.real = p;
     u->l.attribs = v ? v->c.attribs : 1;
@@ -938,7 +949,17 @@ void PGL(glValidateProgram)(GLuint p) { G.ValidateProgram(p); }
 void PGL(glGetProgramiv)(GLuint p, GLenum q, GLint *o) { G.GetProgramiv(p, q, o); }
 void PGL(glGetProgramInfoLog)(GLuint p, GLsizei c, GLsizei *l, GLchar *o) { G.GetProgramInfoLog(p, c, l, o); }
 GLboolean PGL(glIsProgram)(GLuint p) { return p < NOBJ && ups[p]; }
-GLint PGL(glGetUniformLocation)(GLuint p, const GLchar *n) { return G.GetUniformLocation(p, n); }
+/* asked by name in every frame: the driver is on another thread, so its answer is kept */
+static void loc_forget(Up *u) { for (int i = 0; i < u->nloc; i++) free(u->loc[i].name); free(u->loc); u->loc = NULL; u->nloc = 0; }
+GLint PGL(glGetUniformLocation)(GLuint p, const GLchar *n)
+{
+    Up *u = p < NOBJ ? ups[p] : NULL;
+    if (!u || !u->linked) return G.GetUniformLocation(p, n);
+    for (int i = 0; i < u->nloc; i++) if (!strcmp(u->loc[i].name, n)) return u->loc[i].at;
+    if (!(u->nloc & 15)) u->loc = realloc(u->loc, (size_t)(u->nloc + 16) * sizeof *u->loc);
+    u->loc[u->nloc].name = strdup(n);
+    return u->loc[u->nloc++].at = G.GetUniformLocation(p, n);
+}
 void PGL(glGetActiveUniform)(GLuint p, GLuint i, GLsizei c, GLsizei *l, GLint *s, GLenum *t, GLchar *n) { G.GetActiveUniform(p, i, c, l, s, t, n); }
 void PGL(glGetUniformiv)(GLuint p, GLint l, GLint *o) { G.GetUniformiv(p, l, o); }
 void PGL(glGetUniformfv)(GLuint p, GLint l, GLfloat *o) { G.GetUniformfv(p, l, o); }
@@ -981,7 +1002,9 @@ int prog_flush(int points)
     if ((CAP(C_VP) && (!vp || !vp->s)) || (CAP(C_FP) && (!fp || !fp->s))) return 0;       /* an invalid program draws nothing */
     Src *f = fp ? fp->s : ff_fragment();
     uint32_t flags = 0;
-    if (CAP(C_ALPHA_TEST) && S.afunc != GL_ALWAYS) flags |= S.afunc - GL_NEVER + 1;
+    /* the game leaves the test on with "at least 0" for what is solid: no test,
+     * for a discard in the shader takes a tile-based GPU's hidden-surface removal away */
+    if (CAP(C_ALPHA_TEST) && S.afunc != GL_ALWAYS && !(S.afunc == GL_GEQUAL && S.aref <= 0)) flags |= S.afunc - GL_NEVER + 1;
     if ((f->c.vary & 3) && (vp ? CAP(C_VP_TWOSIDE) : CAP(C_LIGHTING) && S.lm_two)) flags |= LF_TWO;
     if (S.shade == GL_FLAT && (f->c.vary & 3)) flags |= LF_FLAT;
     if (points && !(vp && CAP(C_VP_PSIZE))) flags |= LF_PT;

@@ -1,5 +1,7 @@
 /* pgl_draw.c - buffers, vertex arrays, immediate mode, draws, queries. */
 #include <stddef.h>
+#include <math.h>
+#include <time.h>
 #include "pgl_int.h"
 
 /* --------------------------------------------------------------- buffers */
@@ -110,12 +112,70 @@ PGL_ALIAS(glBufferSubDataARB, glBufferSubData)
 PGL_ALIAS(glDeleteBuffersARB, glDeleteBuffers)
 
 /* ------------------------------------------------------- streaming buffers */
+static void stream_gone(GLuint b);
 #define VSIZE (16u << 20)
 #define ISIZE (4u << 20)
-static struct { GLuint b; size_t at, size; } st[2];
-size_t stream_put(int e, const void *d, size_t n, size_t align)
+/* Where the driver can keep a buffer mapped (GL_EXT_buffer_storage), the
+ * stream is four parts used in turn, each guarded by a fence. Mapping a range
+ * for every draw instead is slow on Mali: its driver goes through all of a
+ * buffer's earlier maps each time, 25 % of a race frame. */
+#define PARTS 4
+static struct { GLuint b; size_t at, size; uint8_t *map; int part; int left; GLsync fence[PARTS]; } st[2];      /* left: 1 + the part that gets its fence after the next draw */
+static void stream_make(int e, size_t size)
 {
     GLenum t = e ? GL_ELEMENT_ARRAY_BUFFER : GL_ARRAY_BUFFER;
+    const GLbitfield how = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT;
+    for (int i = 0; i < PARTS; i++) if (st[e].fence[i]) { G.DeleteSync(st[e].fence[i]); st[e].fence[i] = 0; }
+    if (st[e].map) { if (e) buf_bind_element(st[e].b); else buf_bind_array(st[e].b); G.UnmapBuffer(t); }
+    if (st[e].b) { G.DeleteBuffers(1, &st[e].b); if (e) h_elem = 0; else h_array = 0; stream_gone(st[e].b); }
+    G.GenBuffers(1, &st[e].b);
+    if (e) buf_bind_element(st[e].b); else buf_bind_array(st[e].b);
+    st[e].map = NULL; st[e].at = 0; st[e].part = 0; st[e].left = 0; st[e].size = size;
+    if (pgl_has_storage && G.BufferStorageEXT && G.FenceSync && G.ClientWaitSync && G.DeleteSync) {
+        G.BufferStorageEXT(t, (GLsizeiptr)size, NULL, how);
+        st[e].map = G.MapBufferRange(t, 0, (GLsizeiptr)size, how);
+        if (st[e].map) return;
+        while (G.GetError()) { }
+        pgl_has_storage = 0;                    /* its size is fixed: start again with an ordinary one */
+        stream_make(e, size);
+        return;
+    }
+    G.BufferData(t, (GLsizeiptr)size, NULL, GL_STREAM_DRAW);
+}
+static void stream_fence(int e)
+{
+    int p = st[e].left - 1;
+    if (p < 0) return;
+    if (st[e].fence[p]) G.DeleteSync(st[e].fence[p]);
+    st[e].fence[p] = G.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0); st[e].left = 0;
+}
+static size_t stream_mapped(int e, const void *d, size_t n, size_t align)
+{
+    size_t part = st[e].size / PARTS, at = (st[e].at + align - 1) / align * align;
+    if (n + align > part) { size_t s = st[e].size; while (n + align > s / PARTS) s *= 2; stream_make(e, s); return stream_mapped(e, d, n, align); }
+    if (at + n > (size_t)(st[e].part + 1) * part) {
+        stream_fence(e); st[e].left = st[e].part + 1;      /* the coming draw may still read from this part */
+        int next = st[e].part = (st[e].part + 1) % PARTS;
+        if (st[e].fence[next]) {
+            while (G.ClientWaitSync(st[e].fence[next], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000) == GL_TIMEOUT_EXPIRED) { }
+            G.DeleteSync(st[e].fence[next]); st[e].fence[next] = 0;
+        }
+        at = ((size_t)next * part + align - 1) / align * align;
+    }
+    memcpy(st[e].map + at, d, n);
+    st[e].at = at + n;
+    return at;
+}
+size_t stream_put(int e, const void *d, size_t n, size_t align)
+{
+    extern unsigned pgl_puts[2]; extern size_t pgl_put_bytes[2];
+    pgl_puts[e]++; pgl_put_bytes[e] += n;
+    GLenum t = e ? GL_ELEMENT_ARRAY_BUFFER : GL_ARRAY_BUFFER;
+    if (st[e].map) {
+        size_t at = stream_mapped(e, d, n, align);
+        if (e) buf_bind_element(st[e].b); else buf_bind_array(st[e].b);
+        return at;
+    }
     if (e) buf_bind_element(st[1].b); else buf_bind_array(st[0].b);
     size_t at = (st[e].at + align - 1) / align * align;
     if (at + n > st[e].size) {
@@ -136,7 +196,13 @@ static Arr gen[16], leg[16];
 static int cl_unit;
 typedef struct { uint8_t on, norm; int size; GLenum type; int stride; uintptr_t ptr; GLuint buf; } Hat;
 static Hat hat[16];
+/* GLES 3.1: the layout of the vertices apart from where they are. The game's
+ * meshes share few layouts, so most draws change one binding, not four pointers. */
+static struct { GLuint buf; uintptr_t at; int stride; } vb[16];
+static struct { uint8_t ok, norm, from; int size; GLenum type; uint32_t rel; } vf[16];
+static void vb_gone(GLuint b) { for (int i = 0; i < 16; i++) if (vb[i].buf == b) vb[i].buf = ~0u; }
 static float hcur[16][4]; static uint32_t hcur_ok;
+static void stream_gone(GLuint b) { for (int i = 0; i < 16; i++) if (hat[i].buf == b) hat[i].buf = ~0u; vb_gone(b); }     /* the name may come back for another buffer */
 
 static int tsize(GLenum t)
 {
@@ -236,6 +302,7 @@ void PGL(glDeleteBuffers)(GLsizei n, const GLuint *ids)
             if (leg[i].buf == *ids) { leg[i].buf = 0; leg[i].ptr = NULL; }
             if (hat[i].buf == b->real) hat[i].buf = ~0u;
         }
+        vb_gone(b->real);
         G.DeleteBuffers(1, &b->real);
         free(b->shadow); free(b);
         tab[*ids] = NULL;
@@ -275,6 +342,44 @@ static void h_current(int i)
     h_attr(i, &off);
     if (!(hcur_ok >> i & 1) || memcmp(hcur[i], S.cur[i], 16)) { memcpy(hcur[i], S.cur[i], 16); G.VertexAttrib4fv((GLuint)i, hcur[i]); hcur_ok |= 1u << i; }
 }
+static int tsize(GLenum t);
+static void attrs(const Hat *h, uint32_t on)
+{
+    static int have = -1;
+    if (have < 0) have = pgl_es >= 310 && G.BindVertexBuffer && G.VertexAttribFormat && G.VertexAttribBinding && !getenv("OR2_NO_VB");
+    if (!have) { for (uint32_t m = on; m; m &= m - 1) { int i = __builtin_ctz(m); h_attr(i, &h[i]); } return; }
+    /* Streamed vertices that start at a high index have their vertex 0 before the
+     * buffer. A pointer may say so, BindVertexBuffer takes no negative offset. */
+    int before = 0;
+    for (uint32_t m = on; m; m &= m - 1) if ((intptr_t)h[__builtin_ctz(m)].ptr < 0) before = 1;
+    if (before) {
+        for (uint32_t m = on; m; m &= m - 1) { int i = __builtin_ctz(m); hat[i].buf = ~0u; h_attr(i, &h[i]); hat[i].buf = ~0u; vf[i].ok = 0; vb[i].buf = ~0u; }
+        return;
+    }
+    for (uint32_t left = on; left;) {
+        int k = __builtin_ctz(left), sd = h[k].stride ? h[k].stride : (h[k].size == GL_BGRA ? 4 : h[k].size) * tsize(h[k].type);
+        uintptr_t lo = h[k].ptr; uint32_t in = 1u << k;
+        if (h[k].stride) for (uint32_t m = left & ~in; m; m &= m - 1) {           /* the others of the same vertices */
+            int i = __builtin_ctz(m);
+            if (h[i].buf != h[k].buf || h[i].stride != sd) continue;
+            uintptr_t a = h[i].ptr < lo ? h[i].ptr : lo, far = 0;
+            for (uint32_t q = in | 1u << i; q; q &= q - 1) if (h[__builtin_ctz(q)].ptr - a > far) far = h[__builtin_ctz(q)].ptr - a;
+            if (far < (uintptr_t)sd && far < 2048) { lo = a; in |= 1u << i; }
+        }
+        left &= ~in;
+        for (uint32_t m = in; m; m &= m - 1) {
+            int i = __builtin_ctz(m); uint32_t rel = (uint32_t)(h[i].ptr - lo);
+            if (!vf[i].ok || vf[i].size != h[i].size || vf[i].type != h[i].type || vf[i].norm != h[i].norm || vf[i].rel != rel) {
+                G.VertexAttribFormat((GLuint)i, h[i].size, h[i].type, h[i].norm, rel);
+                vf[i].size = h[i].size; vf[i].type = h[i].type; vf[i].norm = h[i].norm; vf[i].rel = rel;
+            }
+            if (!vf[i].ok || vf[i].from != k) { G.VertexAttribBinding((GLuint)i, (GLuint)k); vf[i].from = (uint8_t)k; }
+            vf[i].ok = 1;
+            if (!hat[i].on) { G.EnableVertexAttribArray((GLuint)i); hat[i].on = 1; }
+        }
+        if (vb[k].buf != h[k].buf || vb[k].at != lo || vb[k].stride != sd) { G.BindVertexBuffer((GLuint)k, h[k].buf, (GLintptr)lo, sd); vb[k].buf = h[k].buf; vb[k].at = lo; vb[k].stride = sd; }
+    }
+}
 /* Feed the attributes the program reads. Client arrays are copied into the
  * stream for vertices [lo, hi]; their pointers are then set back so the same
  * indices still work. */
@@ -303,6 +408,7 @@ static void arrays_flush(int lo, int hi)
         size_t n = (size_t)(hi - lo) * (size_t)run[k].stride + run[k].n;
         run[k].at = stream_put(0, run[k].p + (ptrdiff_t)lo * run[k].stride, n, 64);
     }
+    Hat set[16]; uint32_t on = 0;
     for (int i = 0; i < 16; i++) {
         const Arr *a = use[i];
         if (!a) { if (pgl_prog_attribs >> i & 1) h_current(i); else { Hat off = {0}; h_attr(i, &off); } continue; }
@@ -314,12 +420,42 @@ static void arrays_flush(int lo, int hi)
             h.ptr = run[k].at + (uintptr_t)(a->ptr - run[k].p) - (uintptr_t)((intptr_t)lo * run[k].stride);
         }
         if (!h.buf) { h_current(i); continue; }
-        h_attr(i, &h);
+        set[i] = h; on |= 1u << i;
     }
+    attrs(set, on);
 }
 extern GLuint pgl_sampler[NIU];
+/* ---- frames left out ----
+ * The game counts time in frames, so a machine that cannot draw 60 a second
+ * would play in slow motion. When the game is behind its clock the next frame
+ * is played but not drawn: no draws, clears or swap; the state is followed as
+ * always. A target that was not also drawn on in the last frame that was
+ * drawn may be one made once and kept, so that one is drawn all the same.
+ * OR2_DROP=0 turns it off; port_behind is set by the game's pacing. */
+_Atomic int port_behind;                    /* hundredths of a frame */
+unsigned pgl_left_out;
+static int leave, leave_run; static unsigned drawn_last, drawn_now = 1;
+static unsigned *drawn_on; static GLuint drawn_n;
+int pgl_leave(int drawing)                  /* does this draw or clear go? */
+{
+    GLuint t = fb_drawn_on();
+    if (t >= drawn_n) { GLuint m = t + 1024; drawn_on = realloc(drawn_on, m * sizeof *drawn_on); memset(drawn_on + drawn_n, 0, (m - drawn_n) * sizeof *drawn_on); drawn_n = m; }
+    if (leave && drawn_on[t] && drawn_on[t] >= drawn_last) return 1;
+    if (drawing) drawn_on[t] = drawn_now;
+    return 0;
+}
+int pgl_leaving(void) { return leave; }
+static void leave_frame(void)
+{
+    static int most = -1;
+    if (most < 0) { const char *e = getenv("OR2_DROP"); most = e ? atoi(e) : pgl_es ? 1 : 0; }
+    if (leave) pgl_left_out++; else drawn_last = drawn_now++;
+    leave = most > 0 && leave_run < most && atomic_load(&port_behind) > 75;
+    leave_run = leave ? leave_run + 1 : 0;
+}
 static int common_flush(int points)
 {
+    if (pgl_leave(1)) return 0;
     raster_flush();                 /* first: it works out the jitter the program loads */
     if (!prog_flush(points)) return 0;
     fb_flush();
@@ -332,7 +468,7 @@ static int common_flush(int points)
     return 1;
 }
 int pgl_ab;
-unsigned pgl_draws; extern GLuint fb_draw;
+unsigned pgl_draws, pgl_puts[2]; size_t pgl_put_bytes[2]; extern GLuint fb_draw;
 static unsigned frame_no; static int dbg_dump = -2, dbg_skip, dbg_tex, dbg_n;
 /* OR2_GLDUMP=frame lists that frame's draws; OR2_GLSKIP=fp or OR2_GLSKIPTEX=tex leaves some out */
 static int dbg(int count)
@@ -354,11 +490,53 @@ static int dbg(int count)
     if (dbg_tex) for (uint32_t m = pgl_prog_units; m; m &= m - 1) { int u = __builtin_ctz(m); if ((int)S.tex[u][pgl_prog_tt[u]] == dbg_tex) return 1; }
     return 0;
 }
+/* OR2_GPUTEST=0,1,2,...: the race is drawn in each of these ways in turn, 30 frames at a
+ * time, and the time of a frame printed for each: what does the GPU spend its time on?
+ * 1 no pixels, 2 nothing blended, 4 nothing solid, 8 the simplest texture filter,
+ * 16 no small targets */
+static int gt_mode, gt_n, gt_list[16]; static unsigned gt_from;
+static int gt_skip(void)
+{
+    static GLuint plain;
+    if (gt_mode & 2 && CAP(C_BLEND)) return 1;
+    if (gt_mode & 4 && !CAP(C_BLEND) && S.vp[2] > 1000) return 1;
+    if (gt_mode & 16 && S.vp[2] < 1000) return 1;
+    if (gt_mode & 1) { G.Enable(GL_SCISSOR_TEST); G.Scissor(0, 0, 1, 1); }
+    if (gt_mode & 8) {
+        if (!plain) { G.GenSamplers(1, &plain); G.SamplerParameteri(plain, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST); G.SamplerParameteri(plain, GL_TEXTURE_MAG_FILTER, GL_NEAREST); }
+        for (GLuint u = 0; u < 8; u++) G.BindSampler(u, plain);
+    }
+    return 0;
+}
+static void gt_after(void)
+{
+    if (gt_mode & 1) { if (!CAP(C_SCISSOR)) G.Disable(GL_SCISSOR_TEST); G.Scissor((GLint)S.sc[0], (GLint)S.sc[1], (GLsizei)S.sc[2], (GLsizei)S.sc[3]); }
+    if (gt_mode & 8) for (GLuint u = 0; u < 8; u++) G.BindSampler(u, 0);
+}
+static void gt_frame(void)
+{
+    static double sum[16]; static unsigned cnt[16], k; static double last; static int init;
+    if (!init) { init = 1; const char *e = getenv("OR2_GPUTEST"); while (e && *e && gt_n < 16) { gt_list[gt_n++] = atoi(e); e = strchr(e, ','); if (e) e++; } gt_from = getenv("OR2_GPUTEST_FROM") ? (unsigned)atoi(getenv("OR2_GPUTEST_FROM")) : 2500; }
+    if (!gt_n || frame_no < gt_from) return;
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); double now = t.tv_sec * 1e3 + t.tv_nsec * 1e-6;
+    int i = (int)(k / 30 % (unsigned)gt_n);
+    if (k % 30 >= 10) { sum[i] += now - last; cnt[i]++; }
+    last = now; k++;
+    gt_mode = gt_list[k / 30 % (unsigned)gt_n];
+    if (k % (30u * (unsigned)gt_n) == 0) { fprintf(stderr, "[gputest]"); for (int j = 0; j < gt_n; j++) fprintf(stderr, " %d: %.1f ms", gt_list[j], sum[j] / cnt[j]); fputc('\n', stderr); }
+}
 static void raw(GLenum mode, int elements, int first, int count, GLenum type, size_t off)
 {
     pgl_draws++;
     if (dbg_dump != -1 || dbg_skip || dbg_tex) if (dbg(count)) return;
+    if (gt_mode && gt_skip()) return;
+    static GLuint pq; int px = !pgl_es && dbg_dump >= 0 && (int)frame_no >= dbg_dump && (int)frame_no < dbg_dump + dbg_n;      /* the dump says how many pixels */
+    if (px) { if (!pq) G.GenQueries(1, &pq); G.BeginQuery(GL_SAMPLES_PASSED, pq); }
     if (elements) G.DrawElements(mode, count, type, (const void *)off); else G.DrawArrays(mode, first, count);
+    if (px) { GLuint v = 0; G.EndQuery(GL_SAMPLES_PASSED); G.GetQueryObjectuiv(pq, GL_QUERY_RESULT, &v); fprintf(stderr, "[px] %u %u\n", pgl_draws, v); }
+    if (gt_mode) gt_after();
+    if (st[0].left) stream_fence(0);
+    if (st[1].left) stream_fence(1);
     GLCHK(elements ? "glDrawElements" : "glDrawArrays");
 }
 /* quads to triangles, the fourth corner staying the provoking one */
@@ -375,11 +553,97 @@ static size_t quad_indices(const uint32_t *src, int first, int count, int *n, GL
     *n = k; *type = GL_UNSIGNED_INT;
     return k ? stream_put(1, q, (size_t)k * 4, 4) : 0;
 }
+/* the same for corners in order, from one buffer that never changes */
+static GLuint q_buf;
+static int quad_fixed(int first, int count)
+{
+    if (first & 3 || first + count > 65536) return 0;
+    if (!q_buf) {
+        uint16_t *q = malloc(65536 / 4 * 12), *o = q;
+        for (int i = 0; i < 65536; i += 4) { static const uint8_t k[6] = { 0, 1, 3, 1, 2, 3 }; for (int j = 0; j < 6; j++) *o++ = (uint16_t)(i + k[j]); }
+        G.GenBuffers(1, &q_buf); buf_bind_element(q_buf);
+        G.BufferData(GL_ELEMENT_ARRAY_BUFFER, 65536 / 4 * 12, q, GL_STATIC_DRAW);
+        free(q);
+    }
+    buf_bind_element(q_buf);
+    if (count >= 4) raw(GL_TRIANGLES, 1, 0, count / 4 * 6, GL_UNSIGNED_SHORT, (size_t)first / 4 * 12);
+    return 1;
+}
 static GLenum host_mode(GLenum m) { return m == GL_QUAD_STRIP ? GL_TRIANGLE_STRIP : m == GL_POLYGON ? GL_TRIANGLE_FAN : m; }
+/* ---- the 2D on a screen narrower than the game's ----
+ * The game lays its HUD and menus out for 1280x768 and stretches that over
+ * whatever it has: on a 4:3 screen everything is a quarter too tall. Each
+ * piece is a strip of four corners in the game's own memory. It is drawn at
+ * its true shape instead, as wide as before, and kept to the edge it is at:
+ * the top, the bottom, or the middle. What lies on a panel goes with the
+ * panel. A picture that covers the screen loses its sides. OR2_HUD_STRETCH=1
+ * draws them the old way. */
+static struct { float x0, x1, y0, y1; int8_t at; } hud[256]; static int hud_n; static unsigned hud_frame;
+static int hud_fit(GLenum mode, int first, int count, Arr *kept)
+{
+    extern int or2_w, or2_h; static int off = -1;
+    if (off < 0) off = getenv("OR2_HUD_STRETCH") != NULL;
+    if (off || mode != GL_TRIANGLE_STRIP || count != 4 || !fb_draw || pgl_user_prog || CAP(C_DEPTH) || CAP(C_VP) || gen[0].on || !leg[0].on || leg[0].buf || !leg[0].ptr ||
+        leg[0].type != GL_FLOAT || leg[0].size < 2 || (int)S.vp[2] != or2_w || (int)S.vp[3] != or2_h) return 0;
+    float k = (float)or2_w / (float)or2_h / (1280.f / 768.f);
+    if (k > .99f) return 0;
+    const float *m = mat_mvp();
+    if (m[3] || m[7] || m[11] || m[15] != 1 || m[1] || m[4] || !m[0] || !m[5]) return 0;      /* only flat, upright layouts */
+    static float v[4][4]; float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+    for (int i = 0; i < 4; i++) {
+        const float *q = (const float *)(leg[0].ptr + (size_t)(first + i) * (size_t)(leg[0].stride ? leg[0].stride : esize(&leg[0])));
+        v[i][0] = q[0]; v[i][1] = q[1]; v[i][2] = leg[0].size > 2 ? q[2] : 0; v[i][3] = leg[0].size > 3 ? q[3] : 1;
+        if (v[i][3] != 1) return 0;
+        float x = m[0] * q[0] + m[12], y = m[5] * q[1] + m[13];
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+    }
+    if (hud_frame != frame_no) { hud_frame = frame_no; hud_n = 0; }
+    if (x0 < -.98f && x1 > .98f && y0 < -.98f && y1 > .98f) {
+        for (int i = 0; i < 4; i++) v[i][0] = ((m[0] * v[i][0] + m[12]) / k - m[12]) / m[0];
+    } else {
+        float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2; int at = cy > .4f ? 1 : cy < -.4f ? -1 : 0, found = 0;
+        if (y0 < -.98f && y1 > .98f) return 0;                  /* from top to bottom: as it is */
+        if (y1 > .98f || y0 < -.98f) at = y1 > .98f ? 1 : -1, found = 1;       /* it comes in from an edge */
+        else for (int i = hud_n - 1; i >= 0 && !found; i--)     /* the panel it lies on: the last one drawn there */
+            if (cx > hud[i].x0 && cx < hud[i].x1 && cy > hud[i].y0 && cy < hud[i].y1 && (hud[i].x1 - hud[i].x0) * (hud[i].y1 - hud[i].y0) > 1.5f * (x1 - x0) * (y1 - y0)) at = hud[i].at, found = 1;
+        if (!found) for (int i = hud_n - 1; i >= 0; i--) {      /* the next of a column: a list, a frame's border */
+            float gap = y0 > hud[i].y1 ? y0 - hud[i].y1 : hud[i].y0 > y1 ? hud[i].y0 - y1 : 0;
+            if (fabsf(x0 - hud[i].x0) < .012f && fabsf(x1 - hud[i].x1) < .012f && gap < .06f) { at = hud[i].at; break; }
+        }
+        if (hud_n < 256) { hud[hud_n].x0 = x0; hud[hud_n].x1 = x1; hud[hud_n].y0 = y0; hud[hud_n].y1 = y1; hud[hud_n++].at = (int8_t)at; }
+        for (int i = 0; i < 4; i++) v[i][1] = ((m[5] * v[i][1] + m[13]) * k + (float)at * (1 - k) - m[13]) / m[5];
+    }
+    *kept = leg[0];
+    leg[0].size = 4; leg[0].stride = 16; leg[0].ptr = (const uint8_t *)v - (size_t)first * 16;
+    return 1;
+}
+/* The 2D art is made for 800x480 and drawn pixel by pixel (GL_NEAREST). Below twice
+ * that size some of its pixels come out twice as wide as others and thin lines get
+ * lost, so blend them there. OR2_HUD_NEAREST=1 leaves the art as the game has it. */
+static void hud_smooth(GLenum mode, int count)
+{
+    extern int or2_w, or2_h; static int off = -1;
+    if (off < 0) off = getenv("OR2_HUD_NEAREST") != NULL;
+    if (off || mode != GL_TRIANGLE_STRIP || count != 4 || or2_h >= 960 || or2_h == 480 || pgl_user_prog || CAP(C_DEPTH) || gen[0].on || !leg[0].on || leg[0].buf || !S.tex[0][TT_2D]) return;
+    Tex *t = tex_get(S.tex[0][TT_2D], 0);
+    if (t && !t->smooth && t->magf == GL_NEAREST && t->minf == GL_NEAREST && !t->depth_bits && t->w[0] != or2_w) tex_smooth(t);
+}
+static void draw_arrays(GLenum mode, GLint first, GLsizei count);
 void PGL(glDrawArrays)(GLenum mode, GLint first, GLsizei count)
+{
+    hud_smooth(mode, count);
+    Arr kept; int fit = hud_fit(mode, first, count, &kept);
+    draw_arrays(mode, first, count);
+    if (fit) leg[0] = kept;
+}
+static void draw_arrays(GLenum mode, GLint first, GLsizei count)
 {
     if (count <= 0 || !common_flush(mode == GL_POINTS)) return;
     arrays_flush(first, first + count - 1);
+    if (mode == GL_QUADS && quad_fixed(first, count)) return;
     if (mode == GL_QUADS) {
         int n; GLenum t; size_t at = quad_indices(NULL, first, count, &n, &t);
         if (n) raw(GL_TRIANGLES, 1, 0, n, t, at);
@@ -446,11 +710,14 @@ void PGL(glEnd)(void)
     uint8_t *d = tmp;
     for (int v = 0; v < im_n; v++) for (uint32_t m = set; m; m &= m - 1, d += 16) memcpy(d, im[v][__builtin_ctz(m)], 16);
     size_t at = stream_put(0, tmp, stride * (size_t)im_n, 64), o = 0;
+    Hat give[16];
     for (int i = 0; i < 16; i++) {
-        if (set >> i & 1) { Hat h = { 1, 0, 4, GL_FLOAT, (int)stride, at + o, st[0].b }; h_attr(i, &h); o += 16; }
+        if (set >> i & 1) { give[i] = (Hat){ 1, 0, 4, GL_FLOAT, (int)stride, at + o, st[0].b }; o += 16; }
         else if (pgl_prog_attribs >> i & 1) h_current(i);
         else { Hat off = {0}; h_attr(i, &off); }
     }
+    attrs(give, set);
+    if (im_mode == GL_QUADS && quad_fixed(0, im_n)) return;
     if (im_mode == GL_QUADS) {
         int n; GLenum t; size_t q = quad_indices(NULL, 0, im_n, &n, &t);
         if (n) raw(GL_TRIANGLES, 1, 0, n, t, q);
@@ -504,16 +771,17 @@ void PGL(glRasterPos3f)(GLfloat x, GLfloat y, GLfloat z) { (void)x; (void)y; (vo
  * the newest finished one answers. */
 #define QN 64
 static struct { GLuint q[4]; unsigned n; GLuint last; } qs[QN];
-static GLuint q_next = 1;
+static GLuint q_next = 1; static int q_left;
 void PGL(glGenQueries)(GLsizei n, GLuint *o) { while (n-- > 0) { GLuint i = q_next < QN ? q_next++ : QN - 1; if (!qs[i].q[0]) G.GenQueries(4, qs[i].q); *o++ = i; } }
 void PGL(glDeleteQueries)(GLsizei n, const GLuint *o) { (void)n; (void)o; }
 void PGL(glBeginQuery)(GLenum t, GLuint i)
 {
     if (i >= QN) return;
+    if ((q_left = pgl_leaving())) return;           /* the last answer stands */
     if (!qs[i].q[0]) G.GenQueries(4, qs[i].q);
     G.BeginQuery(pgl_es ? GL_ANY_SAMPLES_PASSED : t, qs[i].q[qs[i].n++ & 3]); GLCHK("glBeginQuery");
 }
-void PGL(glEndQuery)(GLenum t) { G.EndQuery(pgl_es ? GL_ANY_SAMPLES_PASSED : t); }
+void PGL(glEndQuery)(GLenum t) { if (!q_left) G.EndQuery(pgl_es ? GL_ANY_SAMPLES_PASSED : t); }
 void PGL(glGetQueryObjectuiv)(GLuint i, GLenum p, GLuint *o)
 {
     *o = 1;
@@ -557,12 +825,8 @@ void draw_init(void)
 {
     G.GenVertexArrays(1, &vao);
     G.BindVertexArray(vao);
-    for (int i = 0; i < 2; i++) {
-        G.GenBuffers(1, &st[i].b);
-        st[i].size = i ? ISIZE : VSIZE;
-        if (i) buf_bind_element(st[i].b); else buf_bind_array(st[i].b);
-        G.BufferData(i ? GL_ELEMENT_ARRAY_BUFFER : GL_ARRAY_BUFFER, (GLsizeiptr)st[i].size, NULL, GL_STREAM_DRAW);
-    }
+    const int small = pgl_has_storage ? 4 : 1;      /* guarded by fences, a few frames' worth is enough */
+    stream_make(0, VSIZE / small); stream_make(1, ISIZE / small);
     if (!pgl_es) G.Enable(GL_PROGRAM_POINT_SIZE);
 }
 /* OR2_PASS=frame: the GPU's time for each stretch between framebuffer changes, averaged over 60 frames */
@@ -570,7 +834,7 @@ static struct { GLuint q[64], fb[64]; unsigned draws[64]; int n, open; double ms
 void pass_end(void) { if (pt.open) { G.EndQuery(GL_TIME_ELAPSED); pt.open = 0; } }
 void pass_mark(GLuint fb)
 {
-    if (pt.on < 0) { const char *e = getenv("OR2_PASS"); pt.from = e ? atoi(e) : 0; pt.on = pt.from != 0 && !pgl_es; if (pt.on) G.GenQueries(64, pt.q); }
+    if (pt.on < 0) { const char *e = getenv("OR2_PASS"); pt.from = e ? atoi(e) : 0; pt.on = pt.from != 0; if (pt.on) G.GenQueries(64, pt.q); }
     if (!pt.on || (int)frame_no < pt.from || pt.frames >= 60 || pt.n >= 64) return;
     pass_end(); pt.open = 1;
     pt.fb[pt.n] = fb; pt.draws[pt.n] = pgl_draws;
@@ -580,7 +844,7 @@ static void pass_frame(void)
 {
     if (pt.on <= 0 || !pt.n) return;
     pass_end();
-    for (int i = 0; i < pt.n; i++) { GLuint ns = 0; G.GetQueryObjectuiv(pt.q[i], GL_QUERY_RESULT, &ns); pt.ms[i] += ns * 1e-6; }
+    for (int i = 0; i < pt.n; i++) { GLuint ns = 0; G.GetQueryObjectuiv(pt.q[i], GL_QUERY_RESULT, &ns); if (ns < 60000000) pt.ms[i] += ns * 1e-6; }      /* Mali now and then says seconds */
     if (++pt.frames == 60) {
         double all = 0;
         for (int i = 0; i < pt.n; i++) { all += pt.ms[i] / 60; fprintf(stderr, "[pass] %2d fb%-5u %4u draws %.3f ms\n", i, pt.fb[i], (i + 1 < pt.n ? pt.draws[i + 1] : pgl_draws) - pt.draws[i], pt.ms[i] / 60); }
@@ -588,8 +852,62 @@ static void pass_frame(void)
     }
     pt.n = 0;
 }
+/* a build made with --profile-make writes its counts once: OR2_PROFILE=frame:file */
+extern int __llvm_profile_write_file(void) __attribute__((weak));
+extern void __llvm_profile_set_filename(const char *) __attribute__((weak));
+static void profile_frame(void)
+{
+    static const char *e; static int k; if (!k) { k = 1; e = getenv("OR2_PROFILE"); }
+    if (!e || (int)frame_no != atoi(e)) return;
+#ifdef __ANDROID__
+    if (!__llvm_profile_write_file || !strchr(e, ':')) return;
+    __llvm_profile_set_filename(strchr(e, ':') + 1);
+    fprintf(stderr, "[profile] written: %d\n", __llvm_profile_write_file());
+#endif
+}
 /* what the GPU holds, for port_tour.h; asked for from the game's thread */
 _Atomic int pgl_mem_ask;
+#ifdef __ANDROID__
+#include <malloc.h>
+/* OR2_HEAPMAP=1: what the heap's blocks are, by size, with the start of one of each */
+#include <dlfcn.h>
+static struct { size_t size; unsigned n; uintptr_t at; } hm[4096];
+static void hm_block(uintptr_t at, size_t size, void *arg)
+{
+    (void)arg;
+    for (unsigned i = (unsigned)(size / 16 * 2654435761u) >> 20, k = 0; k < 4096; i = (i + 1) & 4095, k++) {
+        if (hm[i].n && hm[i].size != size) continue;
+        hm[i].size = size; hm[i].n++; hm[i].at = at; return;
+    }
+}
+static void heap_map(void)
+{
+    int (*each)(uintptr_t, size_t, void (*)(uintptr_t, size_t, void *), void *) = (int (*)(uintptr_t, size_t, void (*)(uintptr_t, size_t, void *), void *))dlsym(RTLD_DEFAULT, "malloc_iterate");
+    void (*stop)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "malloc_disable"), (*go)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "malloc_enable");
+    if (!each || !stop || !go) { fprintf(stderr, "[heap] no malloc_iterate here\n"); return; }
+    static uintptr_t from[4096], to[4096]; int n = 0; char l[512]; unsigned long a, b;
+    FILE *f = fopen("/proc/self/maps", "r"); if (!f) return;
+    while (n < 4096 && fgets(l, sizeof l, f)) if (strstr(l, "[anon:libc_malloc]") && sscanf(l, "%lx-%lx", &a, &b) == 2) { from[n] = a; to[n++] = b; }
+    fclose(f); memset(hm, 0, sizeof hm);
+    stop(); for (int i = 0; i < n; i++) each(from[i], to[i] - from[i], hm_block, NULL); go();
+    size_t all = 0; for (int i = 0; i < 4096; i++) all += hm[i].size * hm[i].n;
+    fprintf(stderr, "[heap] %d areas, %.1f MB in blocks\n", n, (double)all / 1048576.);
+    for (int k = 0; k < 24; k++) {
+        int m = 0; for (int i = 1; i < 4096; i++) if (hm[i].size * hm[i].n > hm[m].size * hm[m].n) m = i;
+        if (!hm[m].n) break;
+        fprintf(stderr, "[heap] %7.2f MB: %6u of %8zu at %lx:", (double)(hm[m].size * hm[m].n) / 1048576., hm[m].n, hm[m].size, (unsigned long)hm[m].at);
+        for (int i = 0; i < 8 && hm[m].size >= 32; i++) fprintf(stderr, " %08x", ((const uint32_t *)hm[m].at)[i]);
+        fputc('\n', stderr); hm[m].n = 0;
+    }
+}
+void heap_note(const char *when)
+{
+    struct mallinfo m = mallinfo(); fprintf(stderr, "[mem] heap %s: %.1f MB in use, %.1f MB held\n", when, (double)(size_t)m.uordblks / 1048576., (double)(size_t)m.hblkhd / 1048576.);
+    if (getenv("OR2_HEAPMAP")) heap_map();
+}
+#else
+void heap_note(const char *when) { (void)when; }
+#endif
 static void mem_report(void)
 {
     size_t t[3], b = 0, sh = 0; unsigned n[3];
@@ -601,8 +919,13 @@ static void mem_report(void)
 }
 void pgl_frame(void)
 {
-    if (atomic_exchange(&pgl_mem_ask, 0)) mem_report();
-    pass_frame();
+    /* Mali notes something for every place that indices are drawn from, and lets go of
+     * the notes only with the buffer, not while it stays mapped: 80 MB in ten minutes. */
+    if (pgl_es && frame_no % 64 == 63 && st[1].map) stream_make(1, st[1].size);
+    static int at = -1; if (at < 0) at = getenv("OR2_MEMAT") ? atoi(getenv("OR2_MEMAT")) : 0;     /* a report at that frame */
+    if (atomic_exchange(&pgl_mem_ask, 0) || (at && (int)frame_no == at)) { mem_report(); heap_note("now"); }
+    pass_frame(); gt_frame(); fb_frame(); leave_frame();
+    profile_frame();
     static int on = -1; static unsigned n;
     frame_no++;
     static int some = -1;           /* OR2_TOUR_DRAW=N: draw one frame in N, the others only choose their programs */
@@ -611,6 +934,6 @@ void pgl_frame(void)
     { extern int pgl_skip; pgl_skip = some > 1 && frame_no % (unsigned)some && frame_no < until; }
     if (dbg_dump >= 0 && dbg_dump == (int)frame_no) fprintf(stderr, "[draw] frame %u\n", frame_no);
     if (on < 0) on = getenv("OR2_GLSTAT") != NULL;
-    if (on && ++n % 60 == 0) fprintf(stderr, "[pgl] %u draws a frame\n", pgl_draws / 60);
-    if (n % 60 == 0) pgl_draws = 0;
+    if (on && ++n % 60 == 0) fprintf(stderr, "[pgl] a frame: %u draws, %u vertex pieces (%zu KB), %u index pieces (%zu KB)\n", pgl_draws / 60, pgl_puts[0] / 60, pgl_put_bytes[0] / 61440, pgl_puts[1] / 60, pgl_put_bytes[1] / 61440);
+    if (n % 60 == 0) pgl_draws = pgl_puts[0] = pgl_puts[1] = 0, pgl_put_bytes[0] = pgl_put_bytes[1] = 0;
 }

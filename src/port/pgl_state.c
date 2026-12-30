@@ -6,7 +6,7 @@
 
 struct PglHost G;
 State S;
-int pgl_es, pgl_check, pgl_has_aniso, pgl_has_border, pgl_has_astc;
+int pgl_es, pgl_check, pgl_has_aniso, pgl_has_border, pgl_has_astc, pgl_has_storage;
 unsigned pgl_light_gen = 1, pgl_mat_gen = 1;
 GLuint pgl_user_prog;
 const float pgl_identity[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
@@ -210,13 +210,14 @@ void raster_flush(void)
 void PGL(glClear)(GLbitfield m)
 {
     m &= GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
-    if (!m) return;
+    if (!m || pgl_leave(0)) return;
     fb_flush();
     raster_flush();
     if (m & GL_COLOR_BUFFER_BIT) G.ClearColor(S.ccol[0], S.ccol[1], S.ccol[2], S.ccol[3]);
     if (m & GL_DEPTH_BUFFER_BIT) { if (G.ClearDepth && !pgl_es) G.ClearDepth(S.cdepth); else G.ClearDepthf((float)S.cdepth); }
     if (m & GL_STENCIL_BUFFER_BIT) G.ClearStencil(S.cstencil);
     G.Clear(m);
+    fb_cleared((m & GL_DEPTH_BUFFER_BIT) && S.zmask && !CAP(C_SCISSOR));
     GLCHK("glClear");
 }
 void PGL(glFlush)(void) { G.Flush(); }
@@ -691,6 +692,7 @@ int pgl_init(void)
         if (!strcmp(e, "GL_EXT_texture_filter_anisotropic")) pgl_has_aniso = 1;
         if (!strcmp(e, "GL_EXT_texture_border_clamp") || !strcmp(e, "GL_OES_texture_border_clamp")) pgl_has_border = 1;
         if (!strcmp(e, "GL_KHR_texture_compression_astc_ldr")) pgl_has_astc = 1;
+        if (!strcmp(e, "GL_EXT_buffer_storage")) pgl_has_storage = getenv("OR2_NO_STORAGE") == NULL;
     }
     fprintf(stderr, "[pgl] %s / %s / %s\n", (const char *)G.GetString(GL_VENDOR), (const char *)G.GetString(GL_RENDERER), ver ? ver : "?");
 
@@ -746,4 +748,15 @@ void PGL(glGetMaterialfv)(GLenum face, GLenum p, GLfloat *v)
 void PGL(glClampColorARB)(GLenum t, GLenum c) { (void)t; (void)c; }
 
 /* every swap of the runtime comes through here (port.h) */
-void port_swap_window(SDL_Window *w) { pgl_frame(); SDL_GL_SwapWindow(w); }
+void port_swap_window(SDL_Window *w)
+{
+    int left = pgl_leaving();
+    pgl_frame();
+    if (left) return;
+#ifdef __ANDROID__
+    if (pgl_queue_on()) { pgl_queue_swap(w); return; }
+    extern void pgl_android_swap(SDL_Window *); pgl_android_swap(w);
+#else
+    SDL_GL_SwapWindow(w);
+#endif
+}

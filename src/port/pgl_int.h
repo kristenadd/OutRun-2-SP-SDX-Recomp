@@ -35,7 +35,15 @@
 #define PGL_HOST_OPT(X) \
  X(BindFragDataLocation) X(ClearDepth) X(ClearDepthf) X(DepthRange) X(DepthRangef) X(DrawBuffer) X(GetTexImage) \
  X(LogicOp) X(PolygonMode) X(PointSize) X(InvalidateFramebuffer) X(GetProgramBinary) X(ProgramBinary) \
- X(ProgramParameteri) X(MapBuffer) X(TexStorage2D)
+ X(ProgramParameteri) X(MapBuffer) X(TexStorage2D) X(BufferStorageEXT) X(FenceSync) X(ClientWaitSync) X(DeleteSync) \
+ X(BindVertexBuffer) X(VertexAttribFormat) X(VertexAttribBinding)
+
+/* GL_EXT_buffer_storage, which neither platform's header declares here */
+#ifndef GL_MAP_PERSISTENT_BIT_EXT
+#define GL_MAP_PERSISTENT_BIT_EXT 0x0040
+#define GL_MAP_COHERENT_BIT_EXT 0x0080
+#endif
+void glBufferStorageEXT(GLenum, GLsizeiptr, const void *, GLbitfield);
 
 struct PglHost {
 #define X(n) __typeof__(gl##n) *n;
@@ -43,8 +51,11 @@ struct PglHost {
 #undef X
 };
 extern struct PglHost G;
-extern int pgl_es, pgl_check, pgl_has_border, pgl_has_astc;    /* pgl_es: 0, or 300, 310, 320 */
+extern int pgl_es, pgl_check, pgl_has_border, pgl_has_astc, pgl_has_storage;    /* pgl_es: 0, or 300, 310, 320 */
 void pgl_err(const char *where);
+/* pgl_queue.c */
+int pgl_queue_on(void);
+void pgl_queue_swap(void *window);
 /* with OR2_GLCHECK: a GL call from the game's thread while the queue has the GL */
 int glq_wrong_thread(void);
 #define THREADCHK(w) do { if (pgl_check && glq_wrong_thread()) pgl_thread_err(w, __builtin_return_address(0)); } while (0)
@@ -67,7 +78,7 @@ typedef struct Tex {
     int cls, compressed, immutable, swizzled;
     const void *astc[6];          /* its entries in the texture pack, one for each side of a cube */
     int depth_bits, stencil_bits;
-    GLint minf, magf, wrap[3], genmip, base, maxl, cmpmode, cmpfunc;
+    GLint minf, magf, smooth, wrap[3], genmip, base, maxl, cmpmode, cmpfunc;
     float aniso, border[4], lodbias;
     struct Tex *next;             /* among the strays */
 } Tex;
@@ -75,6 +86,7 @@ Tex *tex_get(GLuint name, int create);
 Tex *tex_default(int tt);
 void tex_bind_host(int unit, Tex *t);       /* host binding, cached */
 void tex_forget(GLuint real);
+void tex_smooth(Tex *t);                    /* a sprite sheet on unit 0: no longer pixel by pixel */
 void pgl_tex_mem(size_t bytes[3], unsigned count[3]);  /* compressed, not, drawn to */
 int tex_target(GLenum t);                   /* TT_* of a target or cube face, -1 */
 extern const GLenum pgl_tt_enum[TT_N];
@@ -152,7 +164,7 @@ void pgl_prog_report(void);
 int prog_get(GLenum p, double *v);
 
 /* ---- framebuffers and draws ---- */
-void fb_flush(void);
+void heap_note(const char *when); void fb_flush(void); GLuint fb_drawn_on(void); int pgl_leave(int drawing); int pgl_leaving(void); void fb_cleared(int depth); void fb_frame(void);
 void draw_init(void);
 void raster_flush(void);
 void pack_flush(void);

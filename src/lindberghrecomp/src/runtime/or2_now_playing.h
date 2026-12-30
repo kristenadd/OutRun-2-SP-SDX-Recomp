@@ -141,6 +141,11 @@ static void draw_card(int splitCard){
 }
 
 static void draw_track_card(void){
+#ifdef OR2_PORT
+ /* the arcade shows no song cards or split times: only the screen of a restart is left */
+ if(!retry_loading()){cardShown=trackNotice=-1;return;}
+ draw_card(0);return;
+#endif
  draw_card(0);
  if(!split_id&&taNotice>g_frame)draw_card(1);
 }

@@ -86,6 +86,12 @@ from the wrong thread, along with GL's own errors.
 
 `port_files.h` frees a lock in the game's own file queue. At the end of SP's stage 14
 it could keep the last stage from loading, if frames outran the file service.
+The game also unpacks the next stage only in the time a frame has left; a machine with
+none to spare would drive off the end of the road, so it gets 2.5 ms a frame there.
+
+`OR2_HEAPMAP=1` (Android 10 to 12) adds the heap's blocks by size to the memory reports.
+Mali's driver keeps notes on every place that indices are drawn from for as long as their
+buffer is mapped, 80 MB in ten minutes: `pgl_frame` replaces that buffer once a second.
 
 # Android
 
@@ -112,18 +118,48 @@ holds code made from the game: like the Mac app, never publish it.
   runs are rewritten from DXT to ASTC 4x4 on the spot.
 - `shaders.list`: programs to build on the first start, behind a progress bar.
   Later starts load them all from `files/shaders` before the game begins, so a race
-  finds them ready. To renew it, collect lists with `OR2_ES_LIST` on the Mac, or copy
+  finds them ready. A 32-bit machine loads each at its first use, about 2 ms, as keeping
+  them ready takes over 30 MB (`OR2_SHADERS_LATE=0` or `1` chooses). To renew it, collect lists with `OR2_ES_LIST` on the Mac, or copy
   `files/shaders/list` (what a device had to build itself) and join them:
   `merge_shaders.py Local/android/shaders.list <lists...>`. Name the present list
   among them to keep it. Use lists of one run each: a program that a run needs twice
   is kept twice. Then run `prepare_android.py`.
-- A 4:3 screen gets the arcade's own picture (up to 1280x960), others 16:9.
+- A 4:3 screen gets the arcade's own shape (up to 1280x960, 960x720 on a 32-bit
+  machine), others 16:9. The game's HUD and menus are made for 1280x768 and it
+  stretches them; on 4:3 each piece keeps its true shape and its edge of the screen
+  instead (`hud_fit` in `pgl_draw.c`; `OR2_HUD_STRETCH=1` is the old way).
+- The 2D art is made for 800x480 and the game draws it pixel by pixel. Below twice that
+  size this doubles some pixels and loses thin lines, so it is blended there
+  (`hud_smooth`; `OR2_HUD_NEAREST=1` is the game's own way).
+- The song cards and split times of the PC version are left out: the arcade has none.
 - `libmain_base.so` is the 32-bit fallback for starts where Android occupies
   the game's addresses (`GameActivity.library`).
 
 Cabinet controls: START inserts a coin and starts, LIVE opens the pit stop (and
 goes back in it), VIEW changes the view and selects, the lever shifts and moves
 through menus.
+
+## Speed on Android
+
+The game's thread queues its GL calls for a second one, which works out the state
+(`pgl_*.c`); that one queues what is left for a third (`pgl_queue.c`), which only calls
+the driver. `OR2_DRIVER_THREAD=0` leaves the third out, `OR2_DRIVER_TIMES=1` times each
+kind of call (and costs a fifth of the frame rate).
+
+The game counts time in frames: below 60 a second it would play in slow motion. When it
+is behind, a frame is played and not drawn, never two in a row (`OR2_DROP=0` turns that
+off, `OR2_DROP=2` allows two). `runtime.log` says every 5 seconds how many were left out.
+
+Colours are worked out in 16 bits (`OR2_HALF=0`: all in 32); this is part of the
+programs' text, so `shaders.list` must be renewed if it changes. `OR2_GPUTEST=0,1,2,4,8,16`
+draws a race in several ways in turn to show what the GPU spends its time on.
+
+`build_android.py --profile-make` builds a library that records where the time goes;
+the result, `Local/android/or2.profdata`, is used by every later build that finds it.
+
+On the cabinet (Cortex-A53, Mali-G52, 935 MB) stage 1 at 960x720 plays at 56 to 59 of 60
+frames a second and draws about 28; the game's own thread is the limit. It takes 337 to 351 MB
+through a tour of the stages.
 
 For tests, `files/env.txt` with `NAME=value` lines is read once at the next
 start; the logs are `files/runtime.log` and `files/play.log`.

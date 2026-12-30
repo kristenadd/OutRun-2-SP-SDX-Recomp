@@ -81,7 +81,12 @@ static void taPanel(HDC dc,HFONT title,HFONT item,HFONT hint){
    if(i==1&&f)wcscpy(v,leg);
    if(i==2){if(draft.chrono[1])swprintf(v,96,L"%d %%",10*draft.chrono[1]);else wcscpy(v,L"Off");}
    if(i==3||i==4)wcscpy(v,draft.chrono[i==3?0:2]?L"On":L"Off");
-   int disabled=(!f&&(i<2||i==5||i==6))||(i==5&&f&&!f->frames);
+#ifdef OR2_PORT
+   const int none=i==4;               /* no split times (draw_track_card) */
+#else
+   const int none=0;
+#endif
+   int disabled=none||(!f&&(i<2||i==5||i==6))||(i==5&&f&&!f->frames);
    if(disabled)wcscpy(v,L"\u2014");
    else if(i>=5&&i<=6)wcscpy(v,taDelete==i?L"Press again to erase":L"Delete");
    COLORREF ink=on?navy:disabled?RGB(143,148,177):white;
@@ -120,6 +125,9 @@ static void taControl(int move,int back,int select,int delta){
    draft=current;page=HOME;row=quitRow;return;
  }
  if(!select&&!delta)return;
+#ifdef OR2_PORT
+ if(row==4)return;
+#endif
  int dir=delta?delta:1;
  if(row==0&&taCount){taPick=(taPick+taCount+dir)%taCount;taStage=0;}
  else if(row==1&&taCount){int n=taIndex[taPick].route.count+1;taStage=(taStage+n+dir)%n;}

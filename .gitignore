@@ -180,11 +180,13 @@
 !/src/port/include/port.h
 !/src/port/include/windows.h
 !/src/port/mac.m
+!/src/port/make_host_queue.py
 !/src/port/make_pgl_header.py
 !/src/port/merge_shaders.py
 !/src/port/pgl_draw.c
 !/src/port/pgl_int.h
 !/src/port/pgl_prog.c
+!/src/port/pgl_queue.c
 !/src/port/pgl_state.c
 !/src/port/pgl_tex.c
 !/src/port/port_decoder.h

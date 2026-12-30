@@ -130,8 +130,8 @@ static void param(Tex *t, GLenum target, GLenum p, const float *v)
 {
     GLint i = (GLint)*v;
     switch (p) {
-    case GL_TEXTURE_MIN_FILTER: if (t->minf == i) return; t->minf = i; break;
-    case GL_TEXTURE_MAG_FILTER: if (t->magf == i) return; t->magf = i; break;
+    case GL_TEXTURE_MIN_FILTER: if (t->minf == i) return; t->minf = i; t->smooth = 0; break;
+    case GL_TEXTURE_MAG_FILTER: if (t->magf == i) return; t->magf = i; t->smooth = 0; break;
     case GL_TEXTURE_WRAP_S: if (t->wrap[0] == i) return; t->wrap[0] = i; i = host_wrap(i); break;
     case GL_TEXTURE_WRAP_T: if (t->wrap[1] == i) return; t->wrap[1] = i; i = host_wrap(i); break;
     case GL_TEXTURE_WRAP_R: if (t->wrap[2] == i) return; t->wrap[2] = i; i = host_wrap(i); break;
@@ -140,8 +140,8 @@ static void param(Tex *t, GLenum target, GLenum p, const float *v)
         t->aniso = *v;
         if (pgl_has_aniso) G.TexParameterf(target, p, *v < 1 ? 1 : *v);
         return;
-    case GL_TEXTURE_BASE_LEVEL: t->base = i; break;
-    case GL_TEXTURE_MAX_LEVEL: t->maxl = i; break;
+    case GL_TEXTURE_BASE_LEVEL: if (t->base == i) return; t->base = i; break;
+    case GL_TEXTURE_MAX_LEVEL: if (t->maxl == i) return; t->maxl = i; break;
     case GL_TEXTURE_COMPARE_MODE: t->cmpmode = i; break;
     case GL_TEXTURE_COMPARE_FUNC: t->cmpfunc = i; break;
     case GL_TEXTURE_BORDER_COLOR: memcpy(t->border, v, 16); if (pgl_has_border) G.TexParameterfv(target, p, v); return;
@@ -152,6 +152,11 @@ static void param(Tex *t, GLenum target, GLenum p, const float *v)
     }
     G.TexParameteri(target, p, i);
     GLCHK("glTexParameter");
+}
+void tex_smooth(Tex *t)
+{
+    t->smooth = 1; tex_bind_host(0, t); unit_host(0);
+    G.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); G.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 }
 void PGL(glTexParameterfv)(GLenum target, GLenum p, const GLfloat *v) { Tex *t = work(target); if (t) param(t, target, p, v); }
 void PGL(glTexParameterf)(GLenum target, GLenum p, GLfloat v) { if (p != GL_TEXTURE_BORDER_COLOR) pglTexParameterfv(target, p, &v); }
@@ -597,7 +602,7 @@ void PGL(glGenerateMipmap)(GLenum target)
 PGL_ALIAS(glGenerateMipmapEXT, glGenerateMipmap)
 
 /* ---------------------------------------------------------- framebuffers */
-typedef struct { GLenum type; GLuint name; GLint level, face; } Att;
+typedef struct { GLenum type; GLuint name; GLint level, face; GLuint real; } Att;
 typedef struct { Att a[10]; GLenum draw[4]; int ndraw; GLenum read; } Fb;     /* 0-7 colour, 8 depth, 9 stencil */
 static Fb **fbs; static GLuint fbs_n;
 GLuint fb_draw;
@@ -614,8 +619,24 @@ static Fb *fb_obj(GLuint n)
     if (!fbs[n]) { fbs[n] = calloc(1, sizeof(Fb)); fbs[n]->ndraw = 1; fbs[n]->draw[0] = fbs[n]->read = n ? GL_COLOR_ATTACHMENT0 : GL_BACK; }
     return fbs[n];
 }
+GLuint fb_drawn_on(void) { if (!fb_draw) return 0; const Fb *f = fb_obj(fb_draw); return f->a[0].type == GL_TEXTURE ? f->a[0].name : f->a[0].type ? 0x10000 + (f->a[0].name & 0xFFFF) : 0x20000 + (fb_draw & 0xFFFF); }
 void pass_mark(GLuint fb);
-static void h_bind_draw(void) { if (h_draw != fb_draw) { pass_mark(fb_draw); G.BindFramebuffer(GL_DRAW_FRAMEBUFFER, fb_draw); h_draw = fb_draw; } }
+/* When the frame goes on from its target to the screen, that target's depth has
+ * done its work: a tile-based GPU need not write it to memory. Only if it was
+ * cleared in this frame, so that the next will clear it too, and never again
+ * if a frame does come back to it. */
+static GLuint z_fresh, z_gone; static int z_keep;
+void fb_cleared(int depth) { if (depth) { z_fresh = h_draw; if (z_gone == h_draw) z_gone = 0; } }
+void fb_frame(void) { z_fresh = z_gone = 0; }
+static void h_bind_draw(void)
+{
+    if (h_draw == fb_draw) return;
+    if (pgl_es && !fb_draw && h_draw && h_draw != ~0u && z_fresh == h_draw && !z_keep && G.InvalidateFramebuffer) {
+        static const GLenum z[2] = { GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT };
+        G.InvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 2, z); z_gone = h_draw;
+    } else if (fb_draw && fb_draw == z_gone) { z_keep = 1; fprintf(stderr, "[pgl] framebuffer %u is drawn on after the screen: depth is kept from now on\n", fb_draw); }
+    pass_mark(fb_draw); G.BindFramebuffer(GL_DRAW_FRAMEBUFFER, fb_draw); h_draw = fb_draw;
+}
 static void h_bind_read(void) { if (h_read != fb_read) { G.BindFramebuffer(GL_READ_FRAMEBUFFER, fb_read); h_read = fb_read; } }
 void fb_flush(void) { h_bind_draw(); }
 void PGL(glGenFramebuffers)(GLsizei n, GLuint *o) { G.GenFramebuffers(n, o); }
@@ -658,8 +679,13 @@ void PGL(glFramebufferTexture2D)(GLenum ft, GLenum a, GLenum tt, GLuint n, GLint
     Tex *t = tex_get(n, 0);
     if (t && t->tt < 0) t->tt = tex_target(tt);
     if (ht == GL_DRAW_FRAMEBUFFER && t && a == GL_COLOR_ATTACHMENT0) pass_mark(fb_draw * 100000 + (GLuint)t->w[level]);
+    {   /* already so? */
+        int k = att_slot(a); const Att *w = k >= 0 ? &f->a[k] : NULL;
+        if (w && t && w->type == GL_TEXTURE && w->name == n && w->real == t->real && w->level == level && w->face == (tt == GL_TEXTURE_2D ? 0 : (GLint)tt)) return;
+        if (w && !t && !w->type) return;
+    }
     G.FramebufferTexture2D(ht, a, tt, t ? t->real : 0, level);
-    attach(f, a, t ? (Att){ GL_TEXTURE, n, level, tt == GL_TEXTURE_2D ? 0 : (GLint)tt } : (Att){0});
+    attach(f, a, t ? (Att){ GL_TEXTURE, n, level, tt == GL_TEXTURE_2D ? 0 : (GLint)tt, t->real } : (Att){0});
     GLCHK("glFramebufferTexture2D");
 }
 PGL_ALIAS(glFramebufferTexture2DEXT, glFramebufferTexture2D)

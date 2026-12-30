@@ -1790,7 +1790,18 @@ static Uint64 nextDeadline(void)
         splitTick=0;
         if(tick&&tick<=now+period*2)next=tick;
     }
+#ifdef __ANDROID__
+    {   /* a few frames behind: the renderer leaves some out until the game has caught up */
+        extern _Atomic int port_behind;
+        static int drop = -1; if (drop < 0) drop = env_int("OR2_DROP", 1);
+        if (!drop && next && now > next + period) next = now;
+        if (next && now > next + period * 6) next = now - period;
+        port_behind = next && now > next ? (int)((now - next) * 100 / period) : 0;
+    }
+    if (!next) next = now;
+#else
     if (!next || now > next + period) next = now;      /* first frame, or fell behind: no catching up */
+#endif
     Uint64 target=next;
     next += period;
     if(split_id==1)splitTick=next;
@@ -1802,8 +1813,16 @@ static void pace(void){waitDeadline(nextDeadline());}
 #include "render_queue.h"
 
 #ifndef LINDBERGH_VULKAN
+#if defined(OR2_PORT) && defined(__ANDROID__)
+/* the GL worker gives the context on to a thread for the driver (pgl_queue.c) */
+extern int pgl_queue_start(int (*take)(void)); extern void pgl_queue_stop(void), pgl_queue_report(unsigned);
+static int gl_take_here(void) { return SDL_GL_MakeCurrent(g_win.win, g_win.gl) == 0; }
+static int gl_release(void) { pgl_queue_stop(); return SDL_GL_MakeCurrent(g_win.win, NULL) == 0; }
+static int gl_take(void) { static int n; return (!n++ && pgl_queue_start(gl_take_here)) || gl_take_here(); }
+#else
 static int gl_release(void) { return SDL_GL_MakeCurrent(g_win.win, NULL) == 0; }
 static int gl_take(void) { return SDL_GL_MakeCurrent(g_win.win, g_win.gl) == 0; }
+#endif
 #endif
 static void frame_gl(void *arg);
 static void host_frame_done(void);
@@ -3246,6 +3265,9 @@ static void host_frame_done(void)
             cpu0 = cpu;
 #endif
             glq_report(g_frame - f0);
+#if defined(OR2_PORT) && defined(__ANDROID__)
+            pgl_queue_report(g_frame - f0);
+#endif
             t0 = now; f0 = g_frame;
         }
     }

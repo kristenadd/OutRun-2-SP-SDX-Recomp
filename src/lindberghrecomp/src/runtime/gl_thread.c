@@ -34,7 +34,13 @@
 #include <stdio.h>
 #include <time.h>
 
+#if defined(OR2_PORT) && defined(__ANDROID__)
+#define RING_SIZE   (4u << 20)         /* memory is short there, and a busy frame takes 1 MB */
+#define COPY_MOST   (2u << 20)
+#else
 #define RING_SIZE   (16u << 20)        /* bytes of guest memory: two busy frames */
+#define COPY_MOST   (8u << 20)
+#endif
 #define ARGS        16u                /* dwords of the guest stack copied per call */
 
 enum { R_ASYNC = 1, R_SYNC, R_JOB, R_WRAP, R_STOP };
@@ -300,7 +306,7 @@ static uint32_t pixel_bytes(uint32_t w, uint32_t h, uint32_t fmt, uint32_t type)
     }
     if (!w || !h || w > 8192 || h > 8192) return 0;
     uint64_t row = (uint64_t)w * size, n = ((row + 7u) & ~7ull) * (h - 1) + row;
-    return n > (8u << 20) ? 0 : (uint32_t)n;
+    return n > COPY_MOST ? 0 : (uint32_t)n;
 }
 
 /* the generated thunks say how many argument dwords each GL function takes;
@@ -1094,7 +1100,7 @@ static void glq_hook(CPU *c, HleId id, HleHandler fn)
         break;
     case C_BYTES:
         if (!A32(k->a)) break;                      /* no contents: storage only */
-        if ((k->c && g_unpack_odd) || A32(k->b) > (4u << 20)) async = 0; else extra = A32(k->b);
+        if ((k->c && g_unpack_odd) || A32(k->b) > COPY_MOST / 2) async = 0; else extra = A32(k->b);
         break;
     case C_GEN: {
         int32_t n = (int32_t)A32(0);
@@ -1124,7 +1130,7 @@ static void glq_hook(CPU *c, HleId id, HleHandler fn)
         else {      /* index lists in the game's memory: they go along too */
             extra = 8u * (uint32_t)n;
             for (int32_t i = 0; i < n; i++) extra += ((uint32_t)rd32(A32(1) + 4u * (uint32_t)i) * type_size(A32(2)) + 15u) & ~15u;
-            if (extra > (4u << 20)) async = 0;
+            if (extra > COPY_MOST / 2) async = 0;
         }
         break; }
     }
