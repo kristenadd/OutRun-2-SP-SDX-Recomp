@@ -41,7 +41,19 @@ public class GameActivity extends SDLActivity {
     }
 
     @Override
-    protected String[] getArguments() { return new String[] { root == null ? "" : root.getPath() }; }
+    protected String[] getArguments() {
+        return new String[] { root == null ? "" : root.getPath(),
+            "OR2_DIFFICULTY=" + level(getIntent().getStringExtra("difficulty")),
+            "OR2_FREE_PLAY=" + onOff(getIntent().getStringExtra("free_play")),
+            "OR2_TIMER=" + onOff(getIntent().getStringExtra("timer")) };
+    }
+
+    // A launcher's options (README.md). Empty: as saved in the pit stop.
+    private static String onOff(String s) { return s == null ? "" : s.equals("0") || s.equals("off") ? "0" : "1"; }
+    private static String level(String s) {
+        int i = java.util.Arrays.asList("veryeasy", "easy", "normal", "hard", "veryhard").indexOf(s);
+        return i < 0 ? "" : "" + i;
+    }
 
     private File find() {
         for (File f : getExternalFilesDirs(null)) if (f != null && new File(f, ELF).isFile()) return f;
@@ -92,7 +104,9 @@ public class GameActivity extends SDLActivity {
     public int wheelFeedback() { return feedback; }
     public void shakeWheel(float strength) { motor.setForce(strength); }
     public void restartGame() {
-        startActivity(new Intent(this, RestartActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("pid", Process.myPid()));
+        // free play and difficulty are left out: they were just saved, perhaps changed, in the pit stop
+        startActivity(new Intent(this, RestartActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("pid", Process.myPid())
+            .putExtra("rumble", getIntent().getStringExtra("rumble")).putExtra("timer", getIntent().getStringExtra("timer")));
     }
 
     // Quitting ends the process: the game cannot start twice in one.

@@ -167,6 +167,11 @@ void or2_load(void){
      fprintf(stderr,"[or2-settings] invalid profile, using defaults\n");
    }
  }
+#ifdef OR2_PORT
+ {const char *e=getenv("OR2_FREE_PLAY");              /* a launcher's choice goes before the saved one */
+  if(e&&*e)current.freeplay=*e!='0';
+  if((e=getenv("OR2_DIFFICULTY"))&&*e>='0'&&*e<='4')current.level=*e-'0';}
+#endif
  arcade_free=current.freeplay;arcade_level=current.level;bootRegion=current.region;bootDisplay=current.display;
  char code[2]={(char)('0'+bootRegion),0};
  _putenv_s("LINDBERGH_REGION",code);_putenv_s("LINDBERGH_COUNTRY",code);

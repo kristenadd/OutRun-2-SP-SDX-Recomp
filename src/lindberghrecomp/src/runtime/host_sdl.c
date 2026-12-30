@@ -2976,12 +2976,26 @@ static int hotd4_pause_loop(int w, int h)
 
 
 #ifdef OR2_PORT
+/* OR2_TIMER=0: the race clock stands still. Checkpoints still add their time,
+ * up to the 99 seconds the game can show. */
+static void timer_hold(void)
+{
+    static int off = -1, last = -1;
+    if (off < 0) off = !env_int("OR2_TIMER", 1);
+    if (!off) return;
+    if (!inRace()) { last = -1; return; }
+    int t = (int)rd32(GVA(0x830b748));
+    if (last > 0 && t < last && t >= last - 4) t = last;
+    if (t > 99 * 60) t = 99 * 60;
+    wr32(GVA(0x830b748), (uint32_t)t);
+    last = t;
+}
 /* The end of a frame, the game's part: it reads the game's memory. */
 static void frame_logic(void)
 {
     extern void or2_music_active(int);or2_music_active(playing()>=0);
     taEnd(rd32(GVA(0x8303cf4)));driver_tick();if(!split_id)record_frame();
-    sceneUpdate();radioTick();or2_sink_poll(0);tour_frame();
+    sceneUpdate();radioTick();or2_sink_poll(0);timer_hold();tour_frame();
     if(lostPads()||g_pause_requested)stop_motors();else drive_effects();
 }
 #endif

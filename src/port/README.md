@@ -139,6 +139,13 @@ Cabinet controls: START inserts a coin and starts, LIVE opens the pit stop (and
 goes back in it), VIEW changes the view and selects, the lever shifts and moves
 through menus.
 
+A launcher such as the cabinet's Grid Start starts `org.or2sdx/.GameActivity` with string
+extras, each of them optional: `difficulty` (`veryeasy`, `easy`, `normal`, `hard`,
+`veryhard`), `free_play` (`1`, `0`), `timer` (`1`, `0`: the race clock stands still) and
+`rumble` (`off`, `weak`, `normal`, `strong`). They go before what the pit stop saved. The
+same settings elsewhere: `OR2_DIFFICULTY=0`..`4`, `OR2_FREE_PLAY`, `OR2_TIMER`. The game's
+difficulty is the time it adds at checkpoints; the first ones are the same at every level.
+
 ## Speed on Android
 
 The game's thread queues its GL calls for a second one, which works out the state

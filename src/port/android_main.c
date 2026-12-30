@@ -200,6 +200,10 @@ JNIEXPORT int SDL_main(int argc, char **argv)
     snprintf(p, sizeof p, "%s/play.log", root); freopen(p, "w", stdout);
     static const char *dirs[] = { "test/disk1", "test/disk1/rankingdata", "test/disk1/recordedata", "win64", "Custom Radio", "Photos" };
     for (unsigned i = 0; i < sizeof dirs / sizeof *dirs; i++) { snprintf(p, sizeof p, "%s/%s", root, dirs[i]); mkdir(p, 0775); }
+    for (int i = 2; i < argc; i++) {                     /* the launcher's options */
+        char *q = strchr(argv[i], '=');
+        if (q && q[1] && !strncmp(argv[i], "OR2_", 4)) { *q = 0; setenv(argv[i], q + 1, 1); LOG("option %s %s", argv[i], q + 1); }
+    }
     setenv("OR2_DATA", root, 1); setenv("HOME", root, 1);
     setenv("OR2_LAUNCHED", "1", 0); setenv("LINDBERGH_ARB_GLSL", "0", 1); setenv("LINDBERGH_RAW_MOUSE", "0", 1);
     setenv("LINDBERGH_REGION", "1", 0); setenv("LINDBERGH_COUNTRY", "1", 0);
